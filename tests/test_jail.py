@@ -1,0 +1,210 @@
+# SPDX-FileCopyrightText: 2026 Alberto P
+# SPDX-License-Identifier: MPL-2.0
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from appjail import fetcher, jail
+
+integration = pytest.mark.skipif(os.environ.get("APPJAIL_INTEGRATION") != "1",
+                                 reason="real bwrap: run in the test guest (APPJAIL_INTEGRATION=1)")
+
+
+@pytest.fixture
+def stage():
+    with tempfile.TemporaryDirectory() as d:
+        yield d
+
+
+@pytest.fixture
+def args(stage):
+    return jail.download_args(stage, ["/usr/bin/python3", "-I", "/fetcher.py", "u", "o", "1"])
+
+
+def pairs(argv, flag):
+    return [tuple(argv[i + 1:i + 3]) for i, x in enumerate(argv) if x == flag]
+
+
+# -- download jail arguments -------------------------------------------------------------
+
+
+def test_isolation_flags(args):
+    for flag in ("--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--clearenv"):
+        assert flag in args
+    assert args[args.index("--cap-drop") + 1] == "ALL"
+    assert args.index("--unshare-all") < args.index("--share-net")
+
+
+def test_root_is_remounted_read_only_after_all_mounts(args):
+    i = args.index("--remount-ro")
+    assert args[i + 1] == "/"
+    assert [x for x in args[i + 2:] if x.startswith("--")][:2] == ["--chdir", "--"]
+
+
+def test_only_stage_is_writable(args, stage):
+    assert pairs(args, "--bind") == [(stage, "/stage")]
+    assert pairs(args, "--dev-bind") == []
+
+
+def test_no_home_or_runtime_dir_exposed(args, stage):
+    home = str(Path.home())
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "/run/user")
+    for a in args:
+        assert not (a.startswith(home) and a not in (stage, str(jail.FETCHER)) and not a.endswith("resolv.conf.pasta")), a
+        assert not a.startswith(runtime), a
+
+
+def test_command_after_separator(args):
+    i = args.index("--")
+    assert args[i + 1] == "/usr/bin/python3"
+    assert "/fetcher.py" in args
+
+
+def test_env_whitelist(args):
+    names = {args[i + 1] for i, x in enumerate(args) if x == "--setenv"}
+    assert names == set(jail.SAFE_ENV)
+
+
+# -- fetcher policy -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/o/r/releases/download/v1/a.AppImage",
+    "https://objects.githubusercontent.com/x",
+    "https://release-assets.githubusercontent.com/y",
+])
+def test_fetcher_allows_github_hosts(url):
+    assert fetcher.allowed(url)
+
+
+@pytest.mark.parametrize("url", [
+    "http://github.com/o/r", "https://evil.example/", "https://github.com.evil.example/",
+    "https://notgithub.com/", "https://user@github.com/", "https://github.com:8443/",
+    "https://evilgithubusercontent.com/", "file:///etc/passwd", "ftp://github.com/x",
+])
+def test_fetcher_refuses_other_urls(url):
+    assert not fetcher.allowed(url)
+
+
+def test_fetcher_main_refuses_bad_url_without_network():
+    with contextlib.redirect_stderr(io.StringIO()):
+        assert fetcher.main(["f", "http://github.com/x", "/nonexistent/out", "1"]) == 2
+        assert fetcher.main(["f"]) == 2
+
+
+# -- real bwrap (guest only) --------------------------------------------------------------
+
+CODE = r'''
+import json, os, urllib.request
+def can_write(p):
+    try:
+        open(p, "w").close(); os.unlink(p); return True
+    except OSError:
+        return False
+caps = [l for l in open("/proc/self/status") if l.startswith("CapEff")][0].split()[1]
+try:
+    status = urllib.request.urlopen("https://api.github.com/rate_limit", timeout=20).status
+except Exception as e:
+    status = repr(e)
+print(json.dumps({
+    "env": sorted(os.environ), "pid": os.getpid(), "caps": caps, "net": status,
+    "home_exists": os.path.exists("/home"), "host_marker": os.path.exists("/tmp/host-marker"),
+    "write_stage": can_write("/stage/x"), "write_root": can_write("/x"), "write_usr": can_write("/usr/x"),
+    "write_tmp": can_write("/tmp/x"), "run_user": os.path.exists("/run/user"),
+}))
+'''
+
+
+@integration
+def test_download_jail_properties(stage):
+    marker = Path("/tmp/host-marker")
+    marker.write_text("x")
+    try:
+        proc = jail.run(jail.download_args(stage, ["/usr/bin/python3", "-I", "-c", CODE]), timeout=120)
+    finally:
+        marker.unlink()
+    assert proc.returncode == 0, proc.stderr
+    r = json.loads(proc.stdout)
+    assert r["net"] == 200
+    assert r["caps"] == "0000000000000000"
+    assert r["pid"] < 10
+    assert set(r["env"]) - {"PWD"} == set(jail.SAFE_ENV)
+    assert not (r["home_exists"] or r["host_marker"] or r["run_user"])
+    assert r["write_stage"] and r["write_tmp"]
+    assert not (r["write_root"] or r["write_usr"])
+
+
+# -- private network namespace via pasta -----------------------------------------------------
+
+def test_net_wrap_prefixes_pasta_without_forwarding(monkeypatch):
+    monkeypatch.setattr(jail, "find_pasta", lambda: "/usr/bin/pasta")
+    argv = ["/usr/bin/bwrap", "--share-net", "--", "true"]
+    out = jail.net_wrap(argv)
+    assert out[0] == "/usr/bin/pasta" and out[-len(argv):] == argv and out[-len(argv) - 1] == "--"
+    for flag in ("--no-map-gw", "--config-net"):
+        assert flag in out
+    for opt in ("-t", "-u", "-T", "-U"):  # no port forwarding in either direction
+        assert out[out.index(opt) + 1] == "none"
+
+
+def test_net_wrap_without_pasta_keeps_the_command_and_warns_once(monkeypatch, capsys):
+    monkeypatch.setattr(jail, "find_pasta", lambda: None)
+    monkeypatch.setattr(jail, "_warned_no_pasta", False)
+    argv = ["bwrap", "--share-net"]
+    assert jail.net_wrap(argv) == argv and jail.net_wrap(argv) == argv
+    assert capsys.readouterr().err.count("pasta") == 1
+
+
+def test_run_wraps_only_jails_with_a_network(monkeypatch):
+    seen = []
+    monkeypatch.setattr(jail, "supervise", lambda argv, **kw: seen.append(argv))
+    monkeypatch.setattr(jail, "find_bwrap", lambda: "bwrap")
+    monkeypatch.setattr(jail, "find_pasta", lambda: "pasta")
+    jail.run(["--share-net", "--", "x"])
+    jail.run(["--unshare-all", "--", "x"])
+    assert seen[0][0] == "pasta" and seen[1][0] == "bwrap"
+
+
+PROBE = r'''
+import socket, sys, urllib.request
+def reach(host, port):
+    try:
+        socket.create_connection((host, port), timeout=3).close(); return True
+    except OSError:
+        return False
+if len(sys.argv) > 3:
+    urllib.request.urlopen("https://api.github.com/rate_limit", timeout=15).close()  # DNS and TLS still work through pasta; not counted against the limit
+print(reach("127.0.0.1", int(sys.argv[1])), reach(sys.argv[2], int(sys.argv[1])))
+'''
+
+
+@integration
+@pytest.mark.skipif(not jail.find_pasta(), reason="pasta not installed (package passt)")
+def test_network_jail_cannot_reach_host_loopback_or_host_addresses(stage):
+    import socket
+    srv = socket.socket()
+    srv.bind(("0.0.0.0", 0))
+    srv.listen(5)
+    port = srv.getsockname()[1]
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))  # no packet is sent: this only picks the host's outbound address
+        own = s.getsockname()[0]
+        s.close()
+        Path(stage, "probe.py").write_text(PROBE)
+        args = jail.download_args(stage, ["/usr/bin/python3", "-I", "/stage/probe.py", str(port), own, "dns"])
+        assert jail.net_wrap([jail.find_bwrap(), *args])[0] == jail.find_pasta()
+        proc = jail.run(args, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.split() == ["False", "False"]
+        # control: the same probe in a jail that shares the host network does reach the listener
+        shared = jail.supervise([jail.find_bwrap(), *args[:-1]], timeout=60)
+        assert shared.stdout.split() == ["True", "True"], shared.stderr
+    finally:
+        srv.close()
