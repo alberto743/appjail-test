@@ -1,0 +1,11 @@
+# Replay repository: review every pull request, whatever its base branch.
+language: en-US
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - ".*"
