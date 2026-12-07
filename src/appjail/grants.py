@@ -14,7 +14,20 @@ DBUS_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)+(
 # the desktop, so a filter that allows them would not be a filter. Refused, never granted.
 DBUS_BLOCKED = ("org.freedesktop.DBus", "org.freedesktop.systemd1", "org.freedesktop.Flatpak",
                 "org.freedesktop.impl", "org.gnome.Shell", "org.gnome.SessionManager", "org.kde.KWin",
-                "org.kde.klauncher5", "org.kde.klauncher6", "org.freedesktop.portal", "ca.desrt.dconf", "org.gtk.vfs")
+                "org.kde.klauncher5", "org.kde.klauncher6", "org.freedesktop.portal", "ca.desrt.dconf", "org.gtk.vfs",
+                # measured (docs/compositor-assessment): Mutter's ScreenCast, RemoteDesktop and InputCapture open a session for
+                # any client of the bus, so these names are the only thing between an app and the screen or the keyboard
+                "org.gnome.Mutter", "org.freedesktop.a11y", "org.gnome.ScreenSaver",
+                "org.kde.kglobalaccel", "org.kde.keyboard",
+                # measured on Muffin 6.4: its DisplayConfig answers any client and can apply a monitor layout, the backlight and
+                # the gamma ramps
+                "org.cinnamon.Muffin",
+                # measured on Cinnamon 6.4: its Eval runs any JavaScript in the shell for any client (a command, typing into
+                # other windows); the shell also answers org.gnome.Shell.Screenshot, refused above
+                "org.Cinnamon",
+                # measured on Plasma 6.3 and 6.6: the shell's evaluateScript runs a desktop script for any client (it writes
+                # the user's configuration files), and klipper, in the same process, hands over the clipboard and its history
+                "org.kde.plasmashell", "org.kde.klipper")
 DBUS_SENSITIVE = ("org.freedesktop.secrets", "org.gnome.keyring", "org.kde.kwalletd5", "org.kde.kwalletd6")
 DBUS_MIN_WILDCARD_PARTS = 3
 # Owning a name lets the app be the service behind it. Impersonating a desktop service (notifications, secrets,
@@ -76,7 +89,13 @@ SECRET_HOME_DIRS = (".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-sto
                     ".lesshst", ".psql_history", ".mysql_history", ".node_repl_history", ".local/share/fish",
                     ".mozilla", ".thunderbird", ".mail", ".gnupg2", ".var", ".config/google-chrome",
                     ".config/chromium", ".config/BraveSoftware", ".config/vivaldi", ".config/microsoft-edge",
-                    ".config/opera", ".config/mozilla", ".cache/mozilla", ".local/share/kwalletd", ".local/share/Trash")
+                    ".config/opera", ".config/mozilla", ".cache/mozilla", ".local/share/kwalletd", ".local/share/Trash",
+                    # package-registry and cloud tokens, and tools that hold a password vault or a messaging session
+                    ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml",
+                    ".gem/credentials", ".m2/settings.xml", ".gradle/gradle.properties", ".config/rclone", ".azure",
+                    ".oci", ".config/doctl", ".config/hub", ".config/glab-cli", ".terraform.d", ".config/op",
+                    ".config/1Password", ".1password", ".config/keepassxc", ".local/share/keepassxc", ".config/KeePass",
+                    ".config/Signal")
 # Name patterns of password databases, wherever they sit below the home directory.
 SECRET_SUFFIXES = (".kdbx", ".kdb", ".key", ".pem", ".p12", ".pfx")
 # Too broad: they contain the secrets of other applications and the persistence locations below.
@@ -90,6 +109,13 @@ PERSIST_HOME_DIRS = (".local/bin", ".config/autostart", ".config/systemd", ".con
                      ".local/lib", ".local/share/thumbnailers", ".local/share/kio/servicemenus",
                      ".local/share/kservices5", ".local/share/nautilus/scripts", ".local/share/nemo/actions",
                      ".local/share/nemo/scripts", ".local/share/icons", ".icons")
+# Writable access would let the app change what the desktop's own apps show or decode outside the jail: GTK settings
+# and style sheets (gtk.css, applied to every GTK app of the user), KDE and Qt style settings, themes, fonts (parsed by the host's font loaders)
+# and the fontconfig configuration. Not code, but a way to spoof the interface of other apps or reach a parser outside
+# any jail. Read-only grants stay possible, to share the look.
+APPEARANCE_HOME_DIRS = (".config/gtk-2.0", ".gtkrc-2.0", ".config/gtk-3.0", ".config/gtk-4.0", ".local/share/themes",
+                        ".themes", ".config/fontconfig", ".local/share/fonts", ".fonts", ".config/kdeglobals",
+                        ".config/qt5ct", ".config/qt6ct", ".config/Kvantum")
 # Single files that run code outside the jail at login or shell start; never granted read-write.
 PERSIST_HOME_FILES = (".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile",
                       ".zlogin", ".xprofile", ".xinitrc", ".xsession", ".xsessionrc", ".pam_environment", ".gitconfig", ".npmrc",
@@ -118,6 +144,8 @@ def sensitive_reason(path, mode):
         for d in SECRET_HOME_DIRS:
             if _within(rel, d):
                 return f"~/{d} holds credentials or secrets"
+            if rel and _within(d, rel):
+                return f"~/{rel} contains ~/{d}, which holds credentials or secrets; grant a subdirectory"
         if rel.lower().endswith(SECRET_SUFFIXES):
             return "files like this hold credentials or secrets (password databases, private keys)"
         for d in BROAD_HOME_DIRS:
@@ -129,6 +157,10 @@ def sensitive_reason(path, mode):
             for d in PERSIST_HOME_DIRS:
                 if _within(rel, d) or (rel and _within(d, rel)):
                     return f"write access to ~/{rel} could plant code that runs outside the jail (login, shell or desktop startup)"
+            for d in APPEARANCE_HOME_DIRS:
+                if _within(rel, d) or (rel and _within(d, rel)):
+                    return (f"write access to ~/{rel} could change how your other apps look, or plant files the desktop "
+                            "decodes outside the jail (toolkit settings, themes, fonts)")
         return None
     for d in SYSTEM_PATHS:
         if _within(path, d):

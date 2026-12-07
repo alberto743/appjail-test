@@ -47,8 +47,10 @@ TOP_KEYS = {
 }
 FINGERPRINT_KEYS = {"size", "etag", "last_modified", "chunks"}
 CHANNELS = ("stable", "prerelease", "pinned")
-BOOL_PERMS = ("network", "network_host", "audio", "gpu", "portals", "userns", "linger")
-PERM_KEYS = {"network", "network_host", "audio", "gpu", "display", "display_size", "dbus_filter", "dbus_own", "portals", "portal_interfaces", "userns", "linger", "dirs"}
+AUDIO_MODES = ("pipewire", "pulse")
+DEFAULT_AUDIO_MODE = "pipewire"
+BOOL_PERMS = ("network", "network_host", "audio", "mic", "gpu", "camera", "portals", "userns", "linger", "full_wayland")
+PERM_KEYS = {"network", "network_host", "audio", "mic", "audio_mode", "gpu", "camera", "display", "display_size", "dbus_filter", "dbus_own", "portals", "portal_interfaces", "userns", "linger", "full_wayland", "dirs"}
 
 
 @dataclass(frozen=True)
@@ -56,8 +58,11 @@ class Permissions:
     """Everything is denied unless granted."""
     network: bool = False  # outbound only, in a private pasta namespace (no host loopback)
     network_host: bool = False  # with network: the host's own network namespace, loopback services included
-    audio: bool = False
+    audio: bool = False  # playback; with audio_mode "pipewire" the microphone is the separate mic permission
+    mic: bool = False  # needs audio
+    audio_mode: str = DEFAULT_AUDIO_MODE  # "pipewire": a private PipeWire graph; "pulse": the host Pulse socket (capture included)
     gpu: bool = False
+    camera: bool = False  # the V4L2 capture nodes (/dev/video*); not the portal, see portals
     display: str = "wayland"
     display_size: str = DEFAULT_DISPLAY_SIZE  # xwayland-rootful only: the size of its window, WxH
     dbus_filter: tuple = ()  # session-bus names the app may talk to
@@ -66,6 +71,7 @@ class Permissions:
     portal_interfaces: tuple = ()  # opt-in portal interfaces beyond the safe set (see PORTAL_OPT_IN)
     userns: bool = False  # nested user namespaces and mounts (Electron/Chromium sandboxes, nested bwrap)
     linger: bool = False  # keep the jail until every process in it has exited (launchers that detach the real app)
+    full_wayland: bool = False  # run although the app's Wayland socket lists privileged or unknown globals (wayland.privileged)
     dirs: tuple = ()  # "path" (read-only) or "path:rw"; absolute or starting with "~/"
 
     @property
@@ -95,7 +101,7 @@ class Manifest:
     evidence_tier: int
     published_at: str  # UTC, YYYY-MM-DDTHH:MM:SSZ
     asset_pattern: str = None  # github only: fnmatch pattern for the release asset name
-    fingerprint: "Fingerprint" = None  # url only: cheap "has it changed" evidence (see DESIGN.md)
+    fingerprint: "Fingerprint" = None  # url only: cheap "has it changed" evidence (docs/understand/updates/url-and-file.md)
     owner_id: int = None  # GitHub account id of the owner; pins the account, not just the name
     channel: str = "stable"  # which releases `update` follows: stable, prerelease, or pinned (never)
     permissions: Permissions = field(default_factory=Permissions)
@@ -134,6 +140,13 @@ def _portal_consistency(p):
         raise ManifestError("permissions.portal_interfaces needs portals = true")
 
 
+def _audio_consistency(p):
+    if p.mic and not p.audio:
+        raise ManifestError("permissions.mic needs audio = true")
+    if p.audio_mode not in AUDIO_MODES:
+        raise ManifestError(f"permissions.audio_mode must be one of {', '.join(AUDIO_MODES)}")
+
+
 def _network_consistency(p):
     if p.network_host and not p.network:
         raise ManifestError("permissions.network_host needs network = true")
@@ -144,7 +157,7 @@ def _permissions(table):
         raise ManifestError("permissions must be a table")
     _unknown(table, PERM_KEYS, "[permissions]")
     # Only the shape is settled here (lists of strings); validate() checks every value.
-    perms = {key: table[key] for key in (*BOOL_PERMS, "display", "display_size") if key in table}
+    perms = {key: table[key] for key in (*BOOL_PERMS, "audio_mode", "display", "display_size") if key in table}
     for key in ("dbus_filter", "dbus_own", "portal_interfaces", "dirs"):
         if key in table:
             perms[key] = tuple(str_list(table[key], f"permissions.{key}"))
@@ -253,6 +266,7 @@ def validate(m):
         check_portal_interface(n)
     _portal_consistency(p)
     _network_consistency(p)
+    _audio_consistency(p)
     for d in p.dirs:
         check_dir(string(d, "permissions.dirs entry"))
     return m
@@ -344,7 +358,10 @@ def dumps(m):
         f"network = {str(p.network).lower()}",
         *(["network_host = true"] if p.network_host else []),
         f"audio = {str(p.audio).lower()}",
+        *(["mic = true"] if p.mic else []),
+        *([f"audio_mode = {_quote(p.audio_mode)}"] if p.audio_mode != DEFAULT_AUDIO_MODE else []),
         f"gpu = {str(p.gpu).lower()}",
+        *(["camera = true"] if p.camera else []),
         f"display = {_quote(p.display)}",
         *([f"display_size = {_quote(p.display_size)}"] if p.display_size != DEFAULT_DISPLAY_SIZE else []),
         f"dbus_filter = {_array(p.dbus_filter)}",
@@ -353,6 +370,7 @@ def dumps(m):
         f"portal_interfaces = {_array(p.portal_interfaces)}",
         f"userns = {str(p.userns).lower()}",
         *(["linger = true"] if p.linger else []),
+        *(["full_wayland = true"] if p.full_wayland else []),
         f"dirs = {_array(p.dirs)}",
         "",
     ]

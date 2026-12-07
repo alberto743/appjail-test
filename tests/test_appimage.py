@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from appjail import appimage, jail
+from appjail import appimage, jail, store
 from appjail.appimage import ExtractError, UnsafeTree, UnsupportedImage
 
 from .helpers import stub, write_image
@@ -59,7 +59,7 @@ def tree(tmp_path):
     app.write_text("#!/bin/sh\n")
     app.chmod(0o755)
     yield root
-    appimage.remove_tree(tmp_path)
+    store.remove_tree(tmp_path)
 
 
 def test_apprun_regular_file(tree):
@@ -120,6 +120,19 @@ def test_check_tree_clears_setid_fixes_dirs_and_counts(tree):
     assert size >= 15
 
 
+def test_check_tree_makes_files_readable_by_their_owner_and_keeps_the_rest(tree):
+    hidden = tree / "hidden"
+    hidden.write_text("secret")
+    hidden.chmod(0o000)  # the tree is hashed and mounted, so a file the owner cannot read would break both
+    script = tree / "script"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o751)
+    appimage.check_tree(tree)
+    assert hidden.stat().st_mode & 0o777 == 0o400
+    assert script.stat().st_mode & 0o777 == 0o751
+    assert appimage.tree_digest(tree)  # no PermissionError
+
+
 def test_check_tree_rejects_special_files(tree):
     os.mkfifo(tree / "pipe")
     with pytest.raises(UnsafeTree, match="special file"):
@@ -142,7 +155,7 @@ def test_remove_tree_handles_readonly_dirs(tree):
     d.mkdir()
     (d / "f").write_text("x")
     d.chmod(0o555)
-    appimage.remove_tree(tree)
+    store.remove_tree(tree)
     assert not tree.exists()
 
 
@@ -223,7 +236,7 @@ def lab(tmp_path):
     for p in src.rglob("*"):
         if p.is_dir() and not p.is_symlink():
             p.chmod(0o755)
-    appimage.remove_tree(tmp_path)
+    store.remove_tree(tmp_path)
 
 
 @needs_tools

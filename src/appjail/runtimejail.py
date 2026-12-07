@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Alberto P
 # SPDX-License-Identifier: MPL-2.0
 
-"""The sandbox an installed app runs in: bwrap arguments for its private home, display, audio, GPU and grants."""
+"""The sandbox an installed app runs in: bwrap arguments for its private home, display, audio, GPU, camera and grants."""
 
+import fcntl
 import os
 import stat
+import struct
 from pathlib import Path
 from typing import NamedTuple
 
@@ -224,16 +226,24 @@ def _bus_and_portal_args(perms, rt, host_rt, dbus_socket, portal_docs, env):
     return args
 
 
-def _audio_args(host_rt, rt, env):
-    """The Pulse socket only. PipeWire's own socket is never bound: PipeWire restricts only clients it recognises as
-    sandboxed (by a .flatpak-info in their root), so a jailed app on pipewire-0 would see and use every node, cameras
-    and other apps' screen casts included. pipewire-pulse serves audio and nothing else."""
-    args = []
-    pulse = Path(host_rt) / "pulse" / "native" if host_rt else None
-    if pulse and pulse.is_socket():
-        args += ["--ro-bind", str(pulse), f"{rt}/pulse/native"]
+def _audio_args(host_rt, rt, env, private=None, host_audio=True):
+    """The app's audio sockets.
+
+    private: (pipewire socket, pulse socket) of the app's own graph (audiojail.py), which is all it sees. Without it, the
+    host's Pulse socket, unless host_audio is false. The host's PipeWire socket is never bound: PipeWire restricts only
+    clients it recognises as sandboxed (by a .flatpak-info in their root), so a jailed app on pipewire-0 would see and use
+    every node, cameras and other apps' screen casts included. pipewire-pulse serves audio and nothing else, but cannot
+    keep capture apart from playback.
+    """
+    if private:
+        pipewire, pulse = private
         env["PULSE_SERVER"] = f"unix:{rt}/pulse/native"
-    return args
+        return ["--ro-bind", str(pipewire), f"{rt}/pipewire-0", "--ro-bind", str(pulse), f"{rt}/pulse/native"]
+    pulse = Path(host_rt) / "pulse" / "native" if host_rt and host_audio else None
+    if not (pulse and pulse.is_socket()):
+        return []
+    env["PULSE_SERVER"] = f"unix:{rt}/pulse/native"
+    return ["--ro-bind", str(pulse), f"{rt}/pulse/native"]
 
 
 def _gpu_args():
@@ -245,6 +255,53 @@ def _gpu_args():
     for p in GPU_RO:
         if os.path.exists(p):
             args += ["--ro-bind", p, p]
+    return args
+
+
+V4L2_CAP_VIDEO_CAPTURE, V4L2_CAP_VIDEO_CAPTURE_MPLANE, V4L2_CAP_DEVICE_CAPS = 0x1, 0x1000, 0x80000000
+VIDIOC_QUERYCAP = 0x80685600  # _IOR('V', 0, struct v4l2_capability), 104 bytes
+
+
+def _capture_nodes():
+    """The /dev/video* nodes that capture video (not output, metadata or codec nodes), asked of the driver with
+    VIDIOC_QUERYCAP, which does not start streaming. A node that cannot be opened or queried is left out."""
+    nodes = []
+    for node in sorted(Path("/dev").glob("video[0-9]*")):
+        try:
+            fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            buf = bytearray(104)
+            fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
+            caps, device_caps = struct.unpack_from("II", buf, 84)
+            if (device_caps if caps & V4L2_CAP_DEVICE_CAPS else caps) & (V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_VIDEO_CAPTURE_MPLANE):
+                nodes.append(node)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return nodes
+
+
+def _camera_args(sysfs=True):
+    """The capture nodes, and for each only its own sysfs directory (tools resolve /sys/dev/char/MAJOR:MINOR to it, which
+    is recreated as a symlink). The other video nodes, the media controller and the rest of sysfs are not bound. With no
+    camera present nothing is bound.
+
+    sysfs: false when `gpu` already binds the whole of /sys/dev/char and /sys/devices, where the symlink exists already
+    (bwrap refuses to replace it).
+    """
+    args = []
+    for node in _capture_nodes():
+        args += ["--dev-bind", str(node), str(node)]
+        if not sysfs:
+            continue
+        st = os.stat(node)
+        link = f"/sys/dev/char/{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}"
+        real = os.path.realpath(link)
+        if real != link and os.path.isdir(real):
+            args += ["--ro-bind", real, real, "--symlink", real, link]
     return args
 
 
@@ -281,10 +338,12 @@ def _base_filesystem_args(etc_dir, rt, perms):
 
 
 def runtime_args(*, root, home, etc_dir, perms, uid, host_env, command, dbus_socket=None, wayland_socket=None, seccomp_fd=None,
-                 portal_docs=None, status_fd=None, block_fd=None, binds=()):
+                 portal_docs=None, status_fd=None, block_fd=None, binds=(), audio_sockets=None, host_audio=True):
     """Complete bwrap argv (after the bwrap binary) for running an extracted AppImage.
 
     binds: the directory and file grants, from Grants.args.
+    audio_sockets: (pipewire, pulse) sockets of the app's private audio graph; without them `audio` is the host's Pulse
+    socket, or nothing when host_audio is false (the private graph could not start and the app has no `mic`).
     Nothing is read from the process environment, only from host_env; the host's files decide what can be bound (which
     system directories, GPU nodes and helper binaries exist). Anything the manifest asks for but appjail cannot enforce
     yet is refused instead of ignored.
@@ -309,9 +368,11 @@ def runtime_args(*, root, home, etc_dir, perms, uid, host_env, command, dbus_soc
     env = _app_env(host_env, rt, xwayland, perms.windowed)
     args += _bus_and_portal_args(perms, rt, host_rt, dbus_socket, portal_docs, env)
     if perms.audio:
-        args += _audio_args(host_rt, rt, env)
+        args += _audio_args(host_rt, rt, env, audio_sockets, host_audio)
     if perms.gpu:
         args += _gpu_args()
+    if perms.camera:
+        args += _camera_args(sysfs=not perms.gpu)
     args += binds
     for k, v in env.items():
         args += ["--setenv", k, v]

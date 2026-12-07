@@ -6,7 +6,16 @@ from unittest import mock
 
 import pytest
 
-from appjail import appimage, cli, cmd_add, github, manifest, runtimejail, store
+from appjail import (
+    appimage,
+    cli,
+    cmd_add,
+    github,
+    install,
+    manifest,
+    runtimejail,
+    store,
+)
 from appjail.cli import Abort
 
 from .helpers import (
@@ -54,6 +63,17 @@ def test_permission_flags(h):
     h.add(extra=["--allow", "network", "--allow", "gpu", "--display", "xwayland"])
     p = manifest.load(store.manifest_path("app")).permissions
     assert (p.network, p.audio, p.gpu, p.display) == (True, False, True, "xwayland")
+
+
+def test_risky_grants_are_warned_about_at_add_as_at_perms(h):
+    console = h.add(extra=["--allow", "camera", "--allow", "userns", "--allow", "audio", "--audio-mode", "pulse"])
+    for text in ("this grants access to the camera", "this grants nested user namespaces",
+                 "audio in pulse mode uses the host's Pulse socket"):
+        assert text in console.text
+
+
+def test_a_plain_add_has_no_grant_warnings(h):
+    assert "this grants" not in h.add().text
 
 
 def test_rootful_display_and_its_size(h):
@@ -219,7 +239,7 @@ def test_terminal_escapes_in_api_text_are_neutralised():
 
 @pytest.mark.parametrize("repo,name", [("My_App.v2", "my_app.v2"), ("App Name!", "app-name-"), ("___", "")])
 def test_default_names(repo, name):
-    assert cmd_add.default_name(repo) == name
+    assert install.default_name(repo) == name
 
 
 def test_main_rejects_bad_source(h):
@@ -285,3 +305,10 @@ def test_display_none_is_accepted_and_has_no_window(h):
     h.add(extra=["--display", "none"])
     p = manifest.load(store.manifest_path("app")).permissions
     assert p.display == "none" and not p.windowed and not p.xwayland
+
+
+def test_an_unrecordable_release_installs_nothing(h):
+    with pytest.raises(Abort, match="cannot record this release: version is too long or contains control characters"):
+        h.add(FakeClient(release_=release(asset(), tag="v1\x07")))
+    h.assert_nothing_installed()
+    assert list(store.staging_root().iterdir()) == []

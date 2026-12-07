@@ -16,9 +16,7 @@ PERMISSION_FLAGS = manifest.BOOL_PERMS
 def show_permissions(console, perms):
     """The permission summary of an install, with the warnings for grants that deserve one."""
     console.kv("Permissions", granted_summary(perms))
-    warn_sensitive_dbus(console, perms.dbus_filter)
-    warn_owned_dbus(console, perms.dbus_own)
-    warn_privileged_portals(console, perms.portal_interfaces)
+    warn_new_grants(console, manifest.Permissions(), perms)
 
 
 def dirs_from_args(specs, home=None, cwd=None):
@@ -86,6 +84,29 @@ def warn_owned_dbus(console, names):
         console.warn(f"{n}: the app may own this session-bus name (be the service behind it) and talk to it")
 
 
+RISKY_GRANTS = (("network", "network access (outbound only, off the host's loopback)"),
+                ("network_host", "the host's own network, including services bound to localhost"), ("portals", "portals"),
+                ("mic", "access to the microphone"), ("camera", "access to the camera (the video capture devices)"),
+                ("userns", "nested user namespaces (weakens the kernel-level isolation: needed by Electron/Chromium sandboxes)"),
+                ("full_wayland", ("running on a compositor whose Wayland socket for the app still lists privileged interfaces "
+                                  "(the app may then capture the screen, inject input, read the clipboard without focus or control "
+                                  "other windows, depending on the compositor); a socket that lists none is unaffected")))
+
+
+def warn_new_grants(console, old, new):
+    """A warning for each risky grant in new that old did not have (old is all-denied for an install)."""
+    for risky, text in RISKY_GRANTS:
+        if getattr(new, risky) and not getattr(old, risky):
+            console.warn(f"this grants {text}")
+    if new.audio and new.audio_mode == "pulse" and not new.mic and not (old.audio and old.audio_mode == "pulse"):
+        console.warn("audio in pulse mode uses the host's Pulse socket, which also lets the app record from the microphone; "
+                     "that cannot be denied in this mode, and the server can be told to create files and listeners in your name "
+                     "and, if it is PulseAudio itself, to load the app's own code (appjail refuses the socket then)")
+    warn_sensitive_dbus(console, [n for n in new.dbus_filter if n not in old.dbus_filter])
+    warn_owned_dbus(console, [n for n in new.dbus_own if n not in old.dbus_own])
+    warn_privileged_portals(console, [n for n in new.portal_interfaces if n not in old.portal_interfaces])
+
+
 def require_network_isolation(perms):
     """Refuse a network grant that cannot be isolated, at grant time: pasta for `network`, Landlock for `network_host`."""
     if perms.network_host and not landlock.available():
@@ -110,7 +131,9 @@ def permissions_from_args(args):
         dbus_own=dbus_from_args(args.dbus_own, check=grants.check_dbus_own, flag="--dbus-own"),
         network="network" in allowed or "network_host" in allowed, network_host="network_host" in allowed,
         portals="portals" in allowed, userns="userns" in allowed, linger="linger" in allowed,
-        audio="audio" in allowed, gpu="gpu" in allowed,
+        full_wayland="full_wayland" in allowed,
+        audio="audio" in allowed or "mic" in allowed, mic="mic" in allowed, audio_mode=args.audio_mode,
+        gpu="gpu" in allowed, camera="camera" in allowed,
         display=args.display, display_size=args.display_size,
     )
 
@@ -124,6 +147,8 @@ def permission_lines(p):
     """What an app is granted, one (label, text) per line: the flags and the display always, the lists when not empty."""
     display = p.display + (f" {p.display_size}" if p.rootful else "")
     lines = [("grants", ", ".join(k for k in PERMISSION_FLAGS if getattr(p, k)) or "none"), ("display", display)]
+    if p.audio:
+        lines.append(("audio-mode", p.audio_mode))
     for label, values in (("dirs", p.dirs), ("dbus", p.dbus_filter), ("dbus-own", p.dbus_own), ("portals", p.portal_interfaces)):
         if values:
             lines.append((label, ", ".join(values)))
@@ -136,7 +161,7 @@ def permission_changes(old, new):
     for k in PERMISSION_FLAGS:
         if getattr(old, k) != getattr(new, k):
             lines.append((k, f"{'yes' if getattr(old, k) else 'no'} {ARROW} {'yes' if getattr(new, k) else 'no'}"))
-    for k in ("display", "display_size"):
+    for k in ("audio_mode", "display", "display_size"):
         if getattr(old, k) != getattr(new, k):
             lines.append((k.replace("_", "-"), f"{getattr(old, k)} {ARROW} {getattr(new, k)}"))
     for label, a, b in (("dirs", old.dirs, new.dirs), ("dbus", old.dbus_filter, new.dbus_filter),

@@ -7,6 +7,7 @@ import pytest
 
 from appjail import appimage, cli, cmd_addimage, manifest, store
 from appjail.cli import Abort
+from appjail.services import Services
 
 from .helpers import FAKE_APPIMAGE, NOW, SHA, Script
 
@@ -21,15 +22,15 @@ def image(tmp_path):
 def add_file(h, path, *extra, answers=("y",), extract_ok=lambda: True):
     console = Script(answers)
     args = cli.build_parser().parse_args(["add", "--file", str(path), *extra])
-    cmd_addimage.cmd_add_file(args, console, extract=h.extract, extract_ok=extract_ok, now=NOW)
+    cmd_addimage.cmd_add_file(args, console, Services(extract=h.extract, extract_ok=extract_ok), now=NOW)
     return console
 
 
 @pytest.mark.parametrize("argv, message", [
     (["--file", "x", "--tag", "v1"], "--tag and --prerelease apply to a GitHub release only"),
     (["--url", "https://example.org/x", "--prerelease"], "--tag and --prerelease apply to a GitHub release only"),
-    (["--file", "x", "--max-size", "5"], "--max-size applies to --url only"),
-    (["o/r", "--max-size", "0"], "--sha256 and --max-size apply to --file / --url only"),
+    (["--file", "x", "--max-size", "5"], "--max-size and --allow-private-redirects apply to --url only"),
+    (["o/r", "--max-size", "0"], "--sha256 and --max-size apply to --file / --url"),
     (["o/r", "--mime", "text/plain"], "need --desktop"),
     (["o/r", "--mime-all"], "need --desktop"),
     (["--file", "x", "--rw"], "need --desktop"),
@@ -88,6 +89,12 @@ def test_permission_options_apply(h, image):
     assert (p.network, p.audio, p.gpu, p.display) == (True, True, False, "xwayland")
 
 
+def test_risky_grants_are_warned_about(h, image):
+    console = add_file(h, image, "--name", "x", "--allow", "camera", "--allow", "mic")
+    assert "this grants access to the camera" in console.text
+    assert "this grants access to the microphone" in console.text
+
+
 def test_not_an_appimage_is_refused(h, tmp_path):
     bad = tmp_path / "x.AppImage"
     bad.write_bytes(b"#!/bin/sh\necho hi\n")
@@ -131,7 +138,7 @@ def test_extraction_failure_keeps_nothing(h, image):
     console = Script(["y"])
     args = cli.build_parser().parse_args(["add", "--file", str(image), "--name", "x"])
     with pytest.raises(Abort, match="cannot extract"):
-        cmd_addimage.cmd_add_file(args, console, extract=broken, extract_ok=lambda: True, now=NOW)
+        cmd_addimage.cmd_add_file(args, console, Services(extract=broken, extract_ok=lambda: True), now=NOW)
     h.assert_nothing_installed("x")
 
 
@@ -139,7 +146,7 @@ def test_extraction_failure_keeps_nothing(h, image):
     (["add", "o/r", "--file", "x"], "give either"),
     (["add", "--file", "x", "--url", "https://x.org/a"], "give either"),
     (["add"], "owner/repo"),
-    (["add", "o/r", "--sha256", SHA], "apply to --file / --url only"),
+    (["add", "o/r", "--sha256", SHA], "apply to --file / --url"),
 ])
 def test_dispatch_rejects_bad_combinations(sandbox, argv, message):
     console = Script()
@@ -154,3 +161,12 @@ def test_a_failure_after_extraction_removes_the_whole_new_app(h, image, monkeypa
     with pytest.raises(OSError, match="disk full"):
         add_file(h, image, "--name", "x")
     h.assert_nothing_installed("x")
+
+
+def test_an_unrecordable_file_name_installs_nothing(h, tmp_path):
+    image = tmp_path / "App\x07.AppImage"
+    image.write_bytes(FAKE_APPIMAGE)
+    with pytest.raises(Abort, match="cannot record this file: source is too long or contains control characters"):
+        add_file(h, image, "--name", "x")
+    h.assert_nothing_installed("x")
+    assert list(store.staging_root().iterdir()) == []

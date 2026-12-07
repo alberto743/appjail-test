@@ -16,6 +16,8 @@ from pathlib import Path
 
 from . import (
     appimage,
+    audiojail,
+    audiomode,
     dbusproxy,
     grants,
     history,
@@ -74,13 +76,13 @@ def prepare(name, extract=appimage.extract, say=print, warn=None):
             _warner(say, warn)(f"the extracted tree of {name} is missing its record or was modified; extracting it again from the verified image")
     if not valid:
         say(f"Extracting {name} (no valid extracted tree)…")
-        appimage.remove_tree(root)
+        store.remove_tree(root)
         try:
             extract(image, root, False)
         except appimage.EXTRACT_ERRORS as e:
             raise RunError(f"cannot extract {name}: {e}") from e
-        marker.write_text(digest + "\n")
-        tree_mark.write_text(appimage.tree_digest(root) + "\n")
+        store.atomic_write(marker, digest + "\n")
+        store.atomic_write(tree_mark, appimage.tree_digest(root) + "\n")
     home, etc = store.home_path(name), store.etc_path(name)
     for d in (home, etc):
         store.make_private(d)
@@ -232,8 +234,47 @@ def _status_pipes(stack, instance, env, in_pasta):
     return pipes
 
 
+def _private_audio(stack, name, perms, env, warn):
+    """(graph, backend): the app's private audio graph, started when `audio_mode = pipewire` can be used, else None.
+
+    The backend is `pulse` when the app gets the host's Pulse socket and None otherwise; a warning says why when it is not
+    what was asked.
+    """
+    backend, note = audiomode.resolve(perms, env)
+    graph = None
+    if backend == audiomode.PIPEWIRE:
+        try:
+            graph = stack.enter_context(audiojail.PrivateAudio(name, perms.mic, audiomode.host_pulse(env), env["XDG_RUNTIME_DIR"],
+                                                               os.getuid(), os.getgid()))
+        except audiojail.AudioUnavailable as e:
+            pulse, refused = audiomode.usable_pulse(env)
+            backend, note = audiomode.fallback(perms, str(e), pulse is not None, refused)
+    if note:
+        warn(note)
+    return graph, backend
+
+
+def _check_wayland_socket(name, perms, restricted_socket, offered, warn):
+    """Refuse the app (or warn, with `full_wayland`) when the socket it will get lists privileged globals or globals
+    appjail does not know (`wayland.privileged`): the restricted socket when the compositor made one, else the
+    compositor's own. What matters is what that socket lets a client do."""
+    found = wayland.privileged(offered)
+    if not found:
+        return
+    if restricted_socket is None:
+        which = "the compositor does not offer wp_security_context_v1, so this app would get its own Wayland socket"
+    else:
+        which = "the restricted Wayland socket this compositor makes for this app"
+    what = f"{which}, which lists {wayland.describe(found)}"
+    if not perms.full_wayland:
+        raise RunError(f"{what}. {name} is not allowed that. Run it on a compositor that hides them, or accept it with "
+                       f"`appjail perms {name} --allow full_wayland`")
+    warn(f"{what}, and full_wayland is granted, so the app runs with it")
+
+
 def launch(name, extra_args=(), host_env=None, extract=appimage.extract, say=print, warn=None, runner=None,
-           extra_dirs=(), extra_files=(), proxy=dbusproxy.Proxy, restricted=wayland.RestrictedSocket):
+           extra_dirs=(), extra_files=(), proxy=dbusproxy.Proxy, restricted=wayland.RestrictedSocket,
+           registry=wayland.interfaces):
     """Start the app in its jail and return its exit status."""
     warn = _warner(say, warn)
     m, root, home, etc = prepare(name, extract, say, warn)
@@ -246,18 +287,19 @@ def launch(name, extra_args=(), host_env=None, extract=appimage.extract, say=pri
         perms, opened, extra_args = _open_grants(stack, m.permissions, extra_dirs, extra_files, extra_args, say)
         if perms.network_host and not scoped:
             raise RunError(landlock.NEEDED_FOR_NETWORK_HOST)
+        wl_sock = stack.enter_context(restricted(env, app_id=name)) if perms.windowed else None
+        if perms.windowed:
+            _check_wayland_socket(name, perms, wl_sock, registry(env, wl_sock), warn)
         in_pasta = perms.pasta
+        audio, audio_backend = _private_audio(stack, name, perms, env, warn)
         life, filter_fd, filter_file = _seccomp_filter(stack, perms, env, in_pasta)
         instance, docs, bus = _portal_and_bus(stack, name, perms, env, proxy)
-        wl_sock = stack.enter_context(restricted(env, app_id=name)) if perms.windowed else None
-        if perms.windowed and wl_sock is None:
-            warn("the compositor does not offer wp_security_context_v1, so this app gets the full "
-                 "Wayland socket (it may be able to capture the screen or inject input where the compositor allows it)")
         pipes = _status_pipes(stack, instance, env, in_pasta)
         args = runtimejail.runtime_args(
             root=root, home=home, etc_dir=etc, perms=perms, uid=os.getuid(), host_env=env,
             command=[f"{runtimejail.APP_DIR}/AppRun", *extra_args], dbus_socket=bus,
-            wayland_socket=wl_sock, seccomp_fd=PASTA_SECCOMP_FD if in_pasta else filter_fd, portal_docs=docs, status_fd=pipes and (PASTA_STATUS_FD if in_pasta else pipes["status_w"]),
+            wayland_socket=wl_sock, audio_sockets=audio and (audio.pipewire_socket, audio.pulse_socket),
+            host_audio=audio_backend == audiomode.PULSE, seccomp_fd=PASTA_SECCOMP_FD if in_pasta else filter_fd, portal_docs=docs, status_fd=pipes and (PASTA_STATUS_FD if in_pasta else pipes["status_w"]),
             block_fd=pipes and (PASTA_BLOCK_FD if in_pasta else pipes["block_r"]), binds=opened.args(in_pasta))
         argv = [jail.find_bwrap(), *args]
         if in_pasta:

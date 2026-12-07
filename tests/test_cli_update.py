@@ -4,11 +4,13 @@
 import hashlib
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from appjail import appimage, cli, github, manifest, store, updater
 from appjail.cli import Abort
+from appjail.services import Services
 
 from .helpers import (
     FAKE_APPIMAGE,
@@ -196,8 +198,8 @@ def test_update_all_reports_each_app_and_fails_if_one_does(h):
                 raise github.GitHubError("HTTP 500")
             return super().repo_info(source)
 
-    code = cli.cmd_update(args, Flaky(release_=release2()), console, download=h.download(NEW_IMAGE), now=T0,
-                          extract=h.extract, extract_ok=lambda: True)
+    svc = Services(download=h.download(NEW_IMAGE), extract=h.extract, extract_ok=lambda: True)
+    code = cli.cmd_update(args, Flaky(release_=release2()), console, svc, now=T0)
     assert code == 1 and "app    updated" in console.text and "other  failed" in console.text
 
 
@@ -429,8 +431,8 @@ def test_rate_limit_stops_the_run_instead_of_hammering_the_api(h):
     client = Limited(release_=release2())
     console = Script(["y"])
     args = cli.build_parser().parse_args(["update", "--quarantine", "0"])
-    code = cli.cmd_update(args, client, console, download=h.download(NEW_IMAGE), now=T0, extract=h.extract,
-                          extract_ok=lambda: True)
+    svc = Services(download=h.download(NEW_IMAGE), extract=h.extract, extract_ok=lambda: True)
+    code = cli.cmd_update(args, client, console, svc, now=T0)
     assert code == 1 and len(client.calls) == 1
     assert "other  not checked (rate limited)" in console.text and "third  not checked (rate limited)" in console.text
 
@@ -567,3 +569,61 @@ def test_update_and_run_refuse_an_invalid_app_name_before_touching_any_path(h, n
         update(h, None, app=name)
     with pytest.raises(manifest.ManifestError, match="invalid app name"):
         runner.prepare(name, say=lambda *_: None)
+
+
+def test_an_unrecordable_release_keeps_the_old_install(h):
+    path = installed(h)
+    before = path.read_text()
+    code, c = update(h, FakeClient(release_=release2(tag="v2\x07")), days=0)
+    assert code == 1 and "app: cannot record this release: version is too long or contains control characters" in c.text
+    assert path.read_text() == before and store.appimage_path("app").read_bytes() == FAKE_APPIMAGE
+    assert list(store.staging_root().iterdir()) == []
+
+
+@pytest.mark.parametrize("sha256, says", [
+    ("ab" * 32, "no build attestation for this asset on GitHub"),
+    ("", "GitHub gives no digest for this asset, so its build attestation cannot be looked up"),
+])
+def test_a_tier1_block_says_why_the_attestation_is_missing(sha256, says):
+    m = SimpleNamespace(owner_id=7, evidence_tier=1)
+    reasons = updater.blocks(m, SimpleNamespace(owner_id=7), SimpleNamespace(sha256=sha256, base_tier=3 if sha256 else 4),
+                             attested=False)
+    assert reasons == [f"EVIDENCE DOWNGRADE: tier 1 → 3 or 4 ({says})"]
+
+
+def test_pattern_option_follows_a_renamed_asset_and_is_saved(h):
+    path = installed(h)
+    renamed = release2(name="App-2.0-linux-x64.AppImage")
+    code, c = update(h, FakeClient(release_=renamed))
+    assert code == 1 and "no asset in v2.0 matches" in c.text
+    code, c = update(h, FakeClient(release_=renamed), extra=("--pattern", "App-*-linux-x64.AppImage"))
+    assert code == 0 and "asset pattern is now App-*-linux-x64.AppImage" in c.text and "can be installed from" in c.text
+    assert manifest.load(path).asset_pattern == "App-*-linux-x64.AppImage"
+
+
+def test_a_pattern_that_selects_nothing_or_is_invalid_is_not_saved(h):
+    path = installed(h)
+    code, c = update(h, FakeClient(release_=release2()), extra=("--pattern", "Other-*"))
+    assert code == 1 and "no asset in v2.0 matches 'Other-*'" in c.text
+    code, c = update(h, FakeClient(release_=release2(name="x/App.AppImage")), extra=("--pattern", "x/*"))
+    assert code == 1 and "cannot record this pattern" in c.text
+    assert manifest.load(path).asset_pattern == "App-*-x86_64.AppImage"
+
+
+@pytest.mark.parametrize("extra, message", [
+    (("--pattern", "App-*"), "--pattern needs an app name"),
+    (("--allow-private-redirects",), "--allow-private-redirects needs an app name"),
+])
+def test_new_update_options_need_an_app_name(h, extra, message):
+    installed(h)
+    with pytest.raises(Abort, match=message):
+        update(h, FakeClient(release_=release2()), app=None, extra=extra)
+
+
+def test_pattern_on_a_pinned_app_and_private_redirects_on_a_github_app_are_refused(h):
+    installed(h)
+    update(h, FakeClient(release_=release2()), extra=("--channel", "pinned"))
+    code, c = update(h, FakeClient(release_=release2()), extra=("--pattern", "App-*"))
+    assert code == 1 and "a pinned app is never updated" in c.text
+    code, c = update(h, FakeClient(release_=release2()), extra=("--channel", "stable", "--allow-private-redirects"))
+    assert code == 1 and "--allow-private-redirects applies to apps installed from a URL" in c.text

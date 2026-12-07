@@ -7,6 +7,7 @@ import pytest
 
 from appjail import cli, cmd_addimage, fetcher, jail, manifest, store
 from appjail.cli import Abort
+from appjail.services import Services
 
 from .helpers import FAKE_APPIMAGE, NOW, SHA, Script
 
@@ -23,8 +24,9 @@ class Downloader:
     def __init__(self, content=FAKE_APPIMAGE, **kw):
         self.content, self.kw, self.calls = content, kw, []
 
-    def __call__(self, url, stage, filename, max_size):
+    def __call__(self, url, stage, filename, max_size, private_redirects=False):
         self.calls.append((url, max_size))
+        self.private = private_redirects
         path = Path(stage) / filename
         path.write_bytes(self.content)
         return path, info(**self.kw)
@@ -33,8 +35,8 @@ class Downloader:
 def add_url(h, *extra, url=URL, answers=("y",), download=None):
     console = Script(answers)
     args = cli.build_parser().parse_args(["add", "--url", url, *extra])
-    cmd_addimage.cmd_add_url(args, console, download_url=download or Downloader(), extract=h.extract,
-                             extract_ok=lambda: True, now=NOW)
+    svc = Services(download_url=download or Downloader(), extract=h.extract, extract_ok=lambda: True)
+    cmd_addimage.cmd_add_url(args, console, svc, now=NOW)
     return console
 
 
@@ -128,3 +130,29 @@ def test_jail_failure_is_reported_and_leaves_nothing(h):
 def test_name_comes_from_the_url_path(h):
     add_url(h, url="https://example.org/dl/Some%20Tool.AppImage?token=1")
     assert store.manifest_path("some-tool").exists()
+
+
+def test_an_unrecordable_download_installs_nothing(h):
+    with pytest.raises(Abort, match="cannot record this download: fingerprint.etag is too long or contains control"):
+        add_url(h, "--name", "x", download=Downloader(etag='"v1\x07"'))
+    h.assert_nothing_installed("x")
+    assert list(store.staging_root().iterdir()) == []
+
+
+def test_private_redirects_are_allowed_only_on_request(h):
+    dl = Downloader()
+    console = add_url(h, download=dl)
+    assert dl.private is False and "but not to a private network address" in console.text
+    dl = Downloader()
+    console = add_url(h, "--name", "other", "--allow-private-redirects", download=dl)
+    assert dl.private is True and "private network addresses included" in console.text
+
+
+@pytest.mark.parametrize("argv, message", [
+    (["add", "--file", "x.AppImage", "--allow-private-redirects"], "apply to --url only"),
+    (["add", "o/r", "--allow-private-redirects"], "--allow-private-redirects to --url only"),
+    (["index", "add", "mine", "--file", "apps.json", "--allow-private-redirects"], "applies to --url only"),
+])
+def test_private_redirects_switch_is_refused_where_it_does_not_apply(h, argv, message):
+    console = Script(())
+    assert cli.main(argv, console=console) == 1 and message in console.text

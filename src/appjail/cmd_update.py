@@ -6,29 +6,38 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from . import appimage, attest, github, history, jail, manifest, store, updater
-from .cmd_add import (
+from . import github, history, manifest, store, updater
+from .cmd_updateimage import update_file, update_url
+from .console import INDENTED_LABEL, Abort, human_size
+from .errors import JailError
+from .install import (
     MAX_ASSET,
     NEED_SQUASHFS,
+    check_record,
+    choose_asset,
     download_verified,
+    finish_update,
     gather_evidence,
-    pick_asset,
+    show_change,
+    show_quarantine,
     swap_in,
 )
-from .cmd_updateimage import finish_update, update_file, update_url
-from .console import ARROW, ARROW_NB, INDENTED_LABEL, Abort, human_size
-from .errors import JailError
-from .permargs import granted_summary
 from .services import Services, UpdateRun
+
+
+def pick_asset(console, release, pattern):
+    """The release asset the manifest's pattern selects (ask when several match)."""
+    found = [a for a in github.match_assets(release, pattern) if a.name.lower().endswith(".appimage")]
+    if not found:
+        names = ", ".join(a.name for a in release.assets[:15]) or "no assets"
+        raise Abort(f"no asset in {release.tag} matches '{pattern}' ({names})")
+    return choose_asset(console, found, "Several assets match the pattern; choose one:")
 
 
 def hash_candidate(asset, download):
     """Download the candidate in the jail only to learn its sha256 (nothing is installed); the stage is removed."""
-    stage = store.new_staging_dir()
-    try:
+    with store.staging() as stage:
         return download_verified(download, asset, stage)[1]
-    finally:
-        appimage.remove_tree(stage)
 
 
 def apply_channel(name, m, args, console):
@@ -41,6 +50,19 @@ def apply_channel(name, m, args, console):
     return m
 
 
+def apply_pattern(name, m, args, console):
+    """`--pattern` changes which release asset the app follows, once it has selected one in the latest release; saved
+    like --channel. The asset it selects still goes through the review and the quarantine."""
+    if not args.pattern or args.pattern == m.asset_pattern:
+        return m
+    new = replace(m, asset_pattern=args.pattern)
+    check_record(new, "this pattern")
+    manifest.dump(store.manifest_path(name), new)
+    history.record(f"pattern {name} {args.pattern}")
+    console.out(f"  asset pattern is now {args.pattern}")
+    return new
+
+
 def is_current(m, release, asset):
     """GitHub's digest equals the pin, or, without a digest, the same tag and publication time."""
     return asset.sha256 == m.sha256 if asset.sha256 else (release.tag == m.version and release.published_at == m.published_at)
@@ -50,16 +72,12 @@ def describe_candidate(console, m, release, asset):
     console.kv("  candidate", f"{release.tag}, published {release.published_at}" + ("  (pre-release)" if release.prerelease else ""), INDENTED_LABEL)
     console.kv("", release.html_url, INDENTED_LABEL)
     console.kv("  asset", f"{asset.name} ({human_size(asset.size)})", INDENTED_LABEL)
-    console.kv("  sha256", m.sha256, INDENTED_LABEL)
-    console.kv("", f"{ARROW_NB}{asset.sha256 or 'unknown until downloaded (no GitHub digest)'}", INDENTED_LABEL)
-    console.kv("  evidence", f"tier {m.evidence_tier} {ARROW} {asset.base_tier}", INDENTED_LABEL)
-    console.kv("  permissions", f"unchanged ({granted_summary(m.permissions) or 'none'})", INDENTED_LABEL)
+    show_change(console, m, asset.sha256 or "unknown until downloaded (no GitHub digest)", asset.base_tier)
 
 
 def wait_in_quarantine(run, asset, key, first, due):
     name, console = run.name, run.console
-    console.kv("  quarantine", f"first seen {updater.stamp(first)}; can be installed from {updater.stamp(due)} "
-               f"({run.args.quarantine} days; --quarantine DAYS to change)", INDENTED_LABEL)
+    show_quarantine(console, first, due, run.args.quarantine)
     pending = updater.load_pending(name)
     if not asset.sha256 and not (pending and pending.get("sha256")):
         # no GitHub digest to catch a swapped asset: fix its hash now, compare it when installing
@@ -82,8 +100,7 @@ def install_release(run, client, info, release, asset, key):
     if not console.confirm(f"Download {asset.name} from github.com in a network-only jail and install {release.tag}?"):
         return "declined"
 
-    stage = store.new_staging_dir()
-    try:
+    with store.staging() as stage:
         staged, digest = download_verified(svc.download, asset, stage)
         pending = updater.load_pending(name)
         if not asset.sha256 and pending and pending["key"] == key and pending.get("sha256") not in (None, digest):
@@ -104,10 +121,8 @@ def install_release(run, client, info, release, asset, key):
                 return "declined"
         record = replace(m, version=release.tag, sha256=digest, published_at=release.published_at,
                          evidence_tier=tier, source=manifest.github_source(info.full_name), owner_id=info.owner_id)
-        manifest.validate(record)
+        check_record(record, "this release")
         entries, size = swap_in(name, staged, stage, record, svc.extract, False)
-    finally:
-        appimage.remove_tree(stage)
     return finish_update(run, record, entries, size)
 
 
@@ -118,12 +133,16 @@ def update_github(name, m, args, client, console, svc, now):
     console.kv("  installed", f"{m.version} (published {m.published_at}, tier {m.evidence_tier})", INDENTED_LABEL)
     m = apply_channel(name, m, args, console)
     if m.channel == "pinned":
+        if args.pattern:
+            raise Abort("--pattern needs an app that follows releases: a pinned app is never updated "
+                        "(change --channel first)")
         console.out(f"  pinned to {m.version}: not checked (use --channel stable or prerelease to follow releases)")
         return "pinned"
     run = UpdateRun(name, m, args, console, svc, now)
     prerelease = args.prerelease or m.channel == "prerelease"
     release = client.latest_release(info.full_name, prerelease)
-    asset = pick_asset(console, release, m.asset_pattern)
+    asset = pick_asset(console, release, args.pattern or m.asset_pattern)
+    m = apply_pattern(name, m, args, console)
     if is_current(m, release, asset):
         updater.clear_pending(name)
         console.out("  up to date")
@@ -158,24 +177,27 @@ def update_app(name, args, client, console, svc, now):
     """Update one app. Returns 'updated', 'current', 'pinned', 'waiting', 'blocked' or 'declined'."""
     m = manifest.load(store.manifest_path(name))
     if m.kind in ("file", "url"):
-        if args.channel:
-            raise Abort("--channel applies to apps installed from a GitHub release: a file or a URL has no releases to follow")
+        if args.channel or args.pattern:
+            raise Abort("--channel and --pattern apply to apps installed from a GitHub release: a file or a URL has no "
+                        "releases to follow")
+        if args.allow_private_redirects and m.kind != "url":
+            raise Abort("--allow-private-redirects applies to apps installed from a URL")
         run = UpdateRun(name, m, args, console, svc, now)
         return (update_file if m.kind == "file" else update_url)(run)
     if args.file or args.sha256:
         raise Abort("--file and --sha256 apply to apps installed from a file or a URL")
+    if args.allow_private_redirects:
+        raise Abort("--allow-private-redirects applies to apps installed from a URL")
     return update_github(name, m, args, client, console, svc, now)
 
 
-def cmd_update(args, client, console, download=jail.download, now=None, extract=appimage.extract,
-               extract_ok=appimage.have_unsquashfs, verify=attest.verify, download_url=jail.download_url,
-               check_url=jail.check_url):
-    svc = Services(download=download, download_url=download_url, check_url=check_url, extract=extract,
-                   extract_ok=extract_ok, verify=verify)
+def cmd_update(args, client, console, svc=None, now=None):
+    svc = svc or Services()
     now = now or datetime.now(UTC)
     if args.quarantine < 0:
         raise Abort("--quarantine must be 0 or more days")
-    for flag, value in (("--file", args.file), ("--sha256", args.sha256), ("--channel", args.channel)):
+    for flag, value in (("--file", args.file), ("--sha256", args.sha256), ("--channel", args.channel),
+                        ("--pattern", args.pattern), ("--allow-private-redirects", args.allow_private_redirects)):
         if value and not args.app:
             raise Abort(f"{flag} needs an app name")
     if args.app:

@@ -8,7 +8,6 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
-    appimage,
     desktop,
     grants,
     history,
@@ -30,9 +29,7 @@ from .permargs import (
     permission_lines,
     portals_from_args,
     require_network_isolation,
-    warn_owned_dbus,
-    warn_privileged_portals,
-    warn_sensitive_dbus,
+    warn_new_grants,
 )
 
 
@@ -149,7 +146,7 @@ def cmd_remove(args, console):
     if not args.yes and not console.confirm(f"Remove {name}?"):
         raise Abort("cancelled")
     revoke_portal_grants(name, mpath, console)
-    appimage.remove_tree(adir)
+    store.remove_tree(adir)
     mpath.unlink(missing_ok=True)
     history.record(f"remove {name}")
     console.out(f"Removed {name}.")
@@ -173,10 +170,16 @@ def flag_changes(args):
         changes[flag] = True
     if changes.get("network_host"):
         changes["network"] = True
+    if changes.get("mic"):
+        changes["audio"] = True
     for flag in args.deny:
         changes[flag] = False
     if changes.get("network") is False:
         changes["network_host"] = False
+    if changes.get("audio") is False:
+        changes["mic"] = False
+    if args.audio_mode:
+        changes["audio_mode"] = args.audio_mode
     if args.display:
         changes["display"] = args.display
     if args.display_size:
@@ -219,20 +222,6 @@ def bus_and_portal_changes(args, p, changes):
         changes["portal_interfaces"] = portal_names
     if portal_names and not changes.get("portals", p.portals):
         raise Abort("--add-portal needs portals to be allowed (--allow portals)")
-
-
-RISKY_GRANTS = (("network", "network access (outbound only, off the host's loopback)"),
-                ("network_host", "the host's own network, including services bound to localhost"), ("portals", "portals"),
-                ("userns", "nested user namespaces (weakens the kernel-level isolation: needed by Electron/Chromium sandboxes)"))
-
-
-def warn_new_grants(console, old, new):
-    for risky, text in RISKY_GRANTS:
-        if getattr(new, risky) and not getattr(old, risky):
-            console.warn(f"this grants {text}")
-    warn_sensitive_dbus(console, set(new.dbus_filter) - set(old.dbus_filter))
-    warn_owned_dbus(console, set(new.dbus_own) - set(old.dbus_own))
-    warn_privileged_portals(console, set(new.portal_interfaces) - set(old.portal_interfaces))
 
 
 def cmd_perms(args, console):

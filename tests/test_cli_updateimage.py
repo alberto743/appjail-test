@@ -8,6 +8,7 @@ import pytest
 
 from appjail import appimage, cli, cmd_addimage, manifest, store, updater
 from appjail.console import Abort
+from appjail.services import Services
 
 from .helpers import (
     FAKE_APPIMAGE,
@@ -359,7 +360,7 @@ def test_all_apps_run_checks_mixed_kinds(h, tmp_path):
     old = tmp_path / "f.AppImage"
     old.write_bytes(FAKE_APPIMAGE)
     cmd_addimage.cmd_add_file(cli.build_parser().parse_args(["add", "--file", str(old), "--name", "other"]), Script(["y"]),
-                              extract=h.extract, extract_ok=lambda: True, now=NOW)
+                              Services(extract=h.extract, extract_ok=lambda: True), now=NOW)
     code, c = update(h, None, app=None, **server.kw)
     assert code == 0 and "app    current" in c.text and "other  current" in c.text
 
@@ -388,7 +389,7 @@ def test_channel_is_refused_for_a_url_app(h):
     server = UrlServer()
     install_url(h, server)
     code, c = run(h, server, extra=("--channel", "pinned"))
-    assert code == 1 and "--channel applies to apps installed from a GitHub release" in c.text
+    assert code == 1 and "--channel and --pattern apply to apps installed from a GitHub release" in c.text
     assert mf().channel == "stable" and server.checks == []
 
 
@@ -396,7 +397,7 @@ def test_channel_is_refused_for_a_file_app(file_app):
     h, old, _new = file_app
     install_file(h, old)
     code, c = update(h, None, extra=("--channel", "stable"))
-    assert code == 1 and "--channel applies to apps installed from a GitHub release" in c.text
+    assert code == 1 and "--channel and --pattern apply to apps installed from a GitHub release" in c.text
 
 
 @pytest.mark.parametrize("extra, flag", [(("--channel", "pinned"), "--channel"), (("--sha256", "a" * 64), "--sha256")])
@@ -405,3 +406,26 @@ def test_options_about_one_app_need_its_name(h, extra, flag):
     with pytest.raises(Abort, match=f"{flag} needs an app name"):
         update(h, FakeClient(), app=None, extra=extra)
     assert mf().channel == "stable"
+
+
+def test_an_unrecordable_file_name_keeps_the_old_install(file_app, tmp_path):
+    h, old, _new = file_app
+    install_file(h, old)
+    before = store.manifest_path("app").read_text()
+    odd = tmp_path / "new\x07.AppImage"
+    odd.write_bytes(NEW_IMAGE)
+    code, c = update(h, None, extra=("--file", str(odd)))
+    assert code == 1 and "app: cannot record this file: source is too long or contains control characters" in c.text
+    assert store.manifest_path("app").read_text() == before and store.appimage_path("app").read_bytes() == FAKE_APPIMAGE
+    assert list(store.staging_root().iterdir()) == []
+
+
+def test_an_unrecordable_download_keeps_the_old_install(h):
+    server = UrlServer()
+    install_url(h, server)
+    before = store.manifest_path("app").read_text()
+    server.content, server.etag = NEW_IMAGE, '"e2\x07"'
+    code, c = run(h, server, days=0, answers=("y", "y"))
+    assert code == 1 and "app: cannot record this download: fingerprint.etag is too long or contains control" in c.text
+    assert store.manifest_path("app").read_text() == before and store.appimage_path("app").read_bytes() == FAKE_APPIMAGE
+    assert list(store.staging_root().iterdir()) == []

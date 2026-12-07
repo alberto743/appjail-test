@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0
 
 import array
+import importlib.util
+import json
 import os
 import shutil
 import socket
@@ -129,6 +131,133 @@ def test_protocol_error_is_reported_and_leaves_nothing(compositor):
 def test_missing_host_socket_is_an_error(sandbox):
     with pytest.raises(RunError, match="not found"):
         advertised({"XDG_RUNTIME_DIR": str(sandbox), "WAYLAND_DISPLAY": "nope"})
+
+
+# -- what a socket lets a client do, read from its registry -------------------------------------------------
+
+
+def test_interfaces_reads_the_registry_of_the_own_and_of_another_socket(compositor, sandbox):
+    _c, env = compositor(["wl_compositor", "zwlr_screencopy_manager_v1"])
+    assert wayland.interfaces(env) == {"wl_compositor", "zwlr_screencopy_manager_v1"}
+    assert wayland.interfaces({}, path=sandbox / "wl") == {"wl_compositor", "zwlr_screencopy_manager_v1"}
+
+
+def test_registry_gives_the_versions_and_read_registry_reads_a_connection_handed_over(compositor, sandbox):
+    _c, env = compositor(["wl_compositor", "zwlr_screencopy_manager_v1"])
+    assert wayland.registry(env) == {"wl_compositor": 1, "zwlr_screencopy_manager_v1": 1}
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.connect(str(sandbox / "wl"))
+        assert wayland.read_registry(sock) == {"wl_compositor": 1, "zwlr_screencopy_manager_v1": 1}
+
+
+@pytest.fixture
+def dead_socket(sandbox, monkeypatch):
+    """A socket path that is bound but never listening (connections are refused), and the sleeps taken while waiting."""
+    slept = []
+    monkeypatch.setattr(wayland.time, "sleep", slept.append)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(sandbox / "dead"))
+    yield sandbox / "dead", slept
+    listener.close()
+
+
+def test_a_socket_that_refuses_connections_is_waited_for_then_reported(dead_socket):
+    path, slept = dead_socket
+    with pytest.raises(ConnectionRefusedError):
+        wayland.interfaces({}, path=path)
+    assert len(slept) == wayland.CONNECT_ATTEMPTS - 1
+
+
+def test_the_compositors_own_socket_is_not_waited_for(dead_socket):
+    path, slept = dead_socket
+    with pytest.raises(ConnectionRefusedError):
+        wayland.interfaces({"XDG_RUNTIME_DIR": str(path.parent), "WAYLAND_DISPLAY": path.name})
+    assert slept == []
+
+
+def test_the_privileged_set_groups_by_capability_and_ignores_harmless_globals():
+    names = {"wl_compositor", "zwp_keyboard_shortcuts_inhibit_manager_v1", "ext_output_image_capture_source_manager_v1",
+             "zwlr_screencopy_manager_v1", "zwlr_data_control_manager_v1", "zwp_virtual_keyboard_manager_v1"}
+    assert wayland.privileged(names) == {"capture": ["zwlr_screencopy_manager_v1"],
+                                         "input": ["zwp_virtual_keyboard_manager_v1"],
+                                         "clipboard": ["zwlr_data_control_manager_v1"]}
+    assert wayland.privileged({"wl_compositor", "zwp_keyboard_shortcuts_inhibit_manager_v1"}) == {}
+    assert "capture the screen" in wayland.describe({"capture": ["zwlr_screencopy_manager_v1"]})
+
+
+def test_a_global_in_neither_list_is_unknown_and_named_last():
+    found = wayland.privileged({"wl_compositor", "zcosmic_future_manager_v1", "zwlr_screencopy_manager_v1"})
+    assert found == {"capture": ["zwlr_screencopy_manager_v1"], wayland.UNKNOWN: ["zcosmic_future_manager_v1"]}
+    text = wayland.describe(found)
+    assert text.index("zwlr_screencopy_manager_v1") < text.index("zcosmic_future_manager_v1")
+    assert "not known to it" in text
+
+
+def test_the_lists_do_not_overlap_and_every_kind_says_what_it_allows():
+    assert not wayland.ALLOWED & set(wayland.PRIVILEGED_BY_NAME)
+    assert set(wayland.CAPABILITY) == set(wayland.PRIVILEGED) | {wayland.UNKNOWN}
+
+
+@pytest.mark.parametrize("name", ["ext_idle_notifier_v1", "wp_drm_lease_device_v1", "zwp_pointer_constraints_v1",
+                                  "zwp_keyboard_shortcuts_inhibit_manager_v1", "ext_output_image_capture_source_manager_v1"])
+def test_the_globals_allowed_after_a_decision_stay_allowed(name):
+    """docs/decisions/desktop/wayland-allowlist.md names these; moving one means changing the docs and refusing compositors."""
+    assert name in wayland.ALLOWED
+
+
+def test_the_survey_tool_counts_what_the_rule_counts_and_names_what_it_adds():
+    """tests/compositors/probe.py takes its list from wayland.PRIVILEGED; it adds only EXTRA, which the rule leaves out."""
+    spec = importlib.util.spec_from_file_location("probe", Path(__file__).parent / "compositors" / "probe.py")
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    extra = {n for names in probe.EXTRA.values() for n in names}
+    assert not extra & set(wayland.PRIVILEGED_BY_NAME)
+    names = set(wayland.PRIVILEGED_BY_NAME) | extra | {"wl_compositor"}
+    assert {n for found in probe.classify(names).values() for n in found} == names - {"wl_compositor"}
+    assert probe.classify({"wl_compositor", *extra}) == {"capture": sorted(probe.EXTRA["capture"]), "input": sorted(probe.EXTRA["input"])}
+    assert wayland.privileged({"wl_compositor", *extra}) == {}
+    assert probe.SECURITY_CONTEXT == wayland.MANAGER
+
+
+ASSESSMENT = Path(__file__).resolve().parents[1] / "docs" / "compositor-assessment"
+
+
+def measured():
+    """(label, registry of the socket an app would get, what the live run of option A decided) for every compositor surveyed."""
+    out = []
+    for results in sorted(ASSESSMENT.glob("results-*.json")):
+        survey = json.loads(results.read_text())
+        decided = json.loads(results.with_name(results.name.replace("results-", "rule-a-")).read_text())
+        for name, entry in survey["compositors"].items():
+            w = entry.get("wayland")
+            if entry["status"] != "ok" or not w:
+                continue
+            names = w.get("restricted") if w["security_context"] and w.get("restricted") is not None else w["full"]
+            if w["security_context"] and w.get("restricted") is None:
+                continue  # Hyprland 0.53 in the first survey: the restricted socket was not read (see rule-a-*.json)
+            out.append((f"{survey['distro']['id']}-{survey['distro']['version']}-{name}", set(names), decided["compositors"][name]["verdict"]))
+    return out
+
+
+@pytest.mark.skipif(not ASSESSMENT.is_dir(), reason="the measurements are not in this tree")
+@pytest.mark.parametrize(("label", "names", "decided"), measured(), ids=[m[0] for m in measured()])
+def test_the_rule_matches_the_registries_measured_on_real_compositors(label, names, decided):
+    """The registries are those of real compositors on Debian 13 and Ubuntu 26.04; `decided` is what option A decided when it
+    was run live against them: GNOME, sway, labwc and Hyprland 0.55 run; KWin, Wayfire, Cage and Weston are refused."""
+    assert bool(wayland.privileged(names)) == (decided == "refuse")
+
+
+@pytest.mark.skipif(not ASSESSMENT.is_dir(), reason="the measurements are not in this tree")
+def test_every_global_a_measured_compositor_lists_is_classified():
+    """New measurements fail here until each new name is put in wayland.ALLOWED or wayland.PRIVILEGED; the full socket
+    of every compositor is read too, not only the socket an app gets."""
+    names = set()
+    for results in ASSESSMENT.glob("results-*.json"):
+        for entry in json.loads(results.read_text())["compositors"].values():
+            w = entry.get("wayland") or {}
+            names |= set(w.get("full") or ()) | set(w.get("restricted") or ())
+    assert names, "no registry found in the saved results"
+    assert wayland.privileged(names).get(wayland.UNKNOWN) is None
 
 
 @integration
