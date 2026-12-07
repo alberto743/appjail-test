@@ -27,7 +27,7 @@ from .permargs import (
     describe_permissions,
     dirs_from_args,
     portals_from_args,
-    require_pasta,
+    require_network_isolation,
     warn_owned_dbus,
     warn_privileged_portals,
     warn_sensitive_dbus,
@@ -62,6 +62,20 @@ def cmd_history(args, console):
         console.out(line)
 
 
+def list_line(name, m):
+    """The one line `list` prints for an app."""
+    p = m.permissions
+    granted = [k for k in PERMISSION_FLAGS if getattr(p, k)] + [f"display={p.display}"]
+    pending = updater.load_pending(name)
+    return (f"{name}  {m.version}  {m.source}  tier {m.evidence_tier}  [{', '.join(granted)}]"
+            + (f"  dirs: {', '.join(p.dirs)}" if p.dirs else "")
+            + (f"  dbus: {', '.join(p.dbus_filter)}" if p.dbus_filter else "")
+            + (f"  dbus-own: {', '.join(p.dbus_own)}" if p.dbus_own else "")
+            + (f"  portals: {', '.join(p.portal_interfaces)}" if p.portal_interfaces else "")
+            + (f"  channel: {m.channel}" if m.channel != "stable" else "")
+            + (f"  (update seen: {pending['tag']})" if pending else ""))
+
+
 def cmd_list(console):
     names = updater.installed()
     if not names:
@@ -74,23 +88,17 @@ def cmd_list(console):
         except (manifest.ManifestError, OSError) as e:
             console.out(f"{name}: unreadable manifest ({e})")
             continue
-        p = m.permissions
-        granted = [k for k in PERMISSION_FLAGS if getattr(p, k)] + [f"display={p.display}"]
-        pending = updater.load_pending(name)
-        console.out(f"{name}  {m.version}  {m.source}  tier {m.evidence_tier}  [{', '.join(granted)}]"
-                    + (f"  dirs: {', '.join(p.dirs)}" if p.dirs else "")
-                    + (f"  dbus: {', '.join(p.dbus_filter)}" if p.dbus_filter else "")
-                    + (f"  dbus-own: {', '.join(p.dbus_own)}" if p.dbus_own else "")
-                    + (f"  portals: {', '.join(p.portal_interfaces)}" if p.portal_interfaces else "")
-                    + (f"  channel: {m.channel}" if m.channel != "stable" else "")
-                    + (f"  (update seen: {pending['tag']})" if pending else ""))
+        console.out(list_line(name, m))
 
 
 def revoke_portal_grants(name, mpath, console):
-    """Drop the app's document-portal grants; only worth a note when the app had portals and the store is unreachable."""
+    """Drop the app's document-portal grants and its other remembered portal decisions (camera, location, ...), so a
+    later app with the same name starts with none; only worth a note when the app had portals and the store is
+    unreachable."""
     app = portal.app_id(name)
     try:
         portal.revoke_documents(app, os.environ, portal.granted_documents(app, os.environ))
+        portal.forget_permissions(app, os.environ)
     except jail.RunError as e:
         try:
             had_portals = manifest.load(mpath).permissions.portals
@@ -212,7 +220,7 @@ def cmd_perms(args, console):
     new = replace(m, permissions=replace(p, **changes))
     manifest.validate(new)
     if new.permissions.network != p.network or new.permissions.network_host != p.network_host:
-        require_pasta(new.permissions)
+        require_network_isolation(new.permissions)
     console.out(f"{name} before: {describe_permissions(p)}")
     console.out(f"{name} after : {describe_permissions(new.permissions)}")
     warn_new_grants(console, p, new.permissions)

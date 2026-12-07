@@ -30,8 +30,8 @@ is built around the opposite assumptions:
   app is fetched from, whatever an AppImage's embedded update information says.
 - **Downloads are jailed.** The download, the extraction and the verification tools run in throwaway sandboxes
   with only the access they need (a private network namespace for downloads, none for extraction).
-- **Everything is denied by default.** An app starts with a private home and a restricted Wayland socket. Network,
-  directories, D-Bus names, portals and the rest are explicit grants you can inspect and change.
+- **Everything is denied by default.** An app starts with a private home, a restricted Wayland socket, audio and the
+  GPU. Network, directories, D-Bus names, portals and the rest are explicit grants you can inspect and change.
 - **Updates are reviewed.** A new release waits in quarantine (7 days by default), is shown to you as a diff, and
   is blocked outright if its evidence gets weaker or the repository changes owner.
 
@@ -47,7 +47,11 @@ is built around the opposite assumptions:
     the download jails a private network namespace; without it they use the host network and print a warning.
   - `xdg-dbus-proxy`: D-Bus filtering and portals.
   - `xwayland`: X11-only apps.
-  - `git`: the search index (`index update`) and the manifest history.
+  - `git`: the manifest history.
+  - Linux 6.12 or later with Landlock (both supported systems have it): apps with `network_host`, which are
+    refused without it.
+  - A Pulse server (`pipewire-pulse` on PipeWire systems, or PulseAudio): audio. PipeWire's own socket is never used.
+- Optional: `python3-tk` for the window (`appjail-gui`, see [Graphical interface](#graphical-interface)).
 - A Wayland compositor for GUI apps. The host X11 socket is never shared.
 
 On Debian or Ubuntu:
@@ -74,10 +78,11 @@ cd appjail
 pipx install .          # or: pip install --user .
 ```
 
-To try it without installing, run it from the clone: `PYTHONPATH=src python3 -m appjail --help`.
-appjail never updates itself: upgrade with `pipx upgrade appjail` (or `git pull` and reinstall) after reading what changed.
-`appjail version` (or `--version`) prints the installed version, which comes from the git tag at build time (`0.2.0` on a
-release, `0.2.1.dev4+g1a2b3c4` four commits after it) and is `unknown` when run from a source tree that is not installed.
+To try it without installing, run it from the clone: `PYTHONPATH=src python3 -m appjail --help`. appjail never
+updates itself: upgrade with `pipx upgrade appjail` (or `git pull` and reinstall) after reading what changed.
+`appjail version` (or `--version`) prints the installed version, which comes from the git tag at build time (`0.2.0`
+on a release, `0.2.1.dev4+g1a2b3c4` four commits after it) and is `unknown` when run from a source tree that is not
+installed.
 
 Data lives in `~/.local/share/appjail` (images, extracted trees, private homes, staging) and `~/.config/appjail`
 (manifests, tracked in a small local git repository). `APPJAIL_DATA_DIR` and `APPJAIL_CONFIG_DIR` override them.
@@ -92,8 +97,20 @@ appjail update                   # check every app for a newer release
 appjail remove lagrange          # delete the app and its private home
 ```
 
-`remove` and `perms` ask for confirmation unless given `--yes`. `appjail COMMAND --help` lists every option.
+Commands that change or delete something ask first; `remove`, `perms`, `portals` and `desktop` accept `--yes`.
+`appjail COMMAND --help` lists every option.
 `GITHUB_TOKEN`, if set, raises the GitHub API rate limit; it is only ever sent to `api.github.com`.
+
+## Graphical interface
+
+`appjail-gui` opens a window with the same commands and options: the installed apps (run, run with extra access
+for one run, open a file, update, permissions, portals, history, menu entry, remove), adding an app, searching the
+catalogs and the helper tools. It runs the CLI underneath, so it shows the same reviews and asks the same questions
+(the default answer is always No) in dialogs. It needs the system package `python3-tk` (`sudo apt install python3-tk`)
+and a display.
+
+`appjail-gui --desktop` adds appjail to your application menu, with its icon; `appjail-gui --remove-desktop` takes it
+out again. Only a menu entry created that way is ever replaced or deleted.
 
 ## Installing apps
 
@@ -144,23 +161,23 @@ appjail portals lagrange --revoke-all                    # take those grants bac
 | Permission | Effect |
 |---|---|
 | `network` | Outbound internet through a private network namespace made by `pasta`. The app cannot reach services on your machine's localhost or its own addresses. Needs `passt`; without it the app is refused rather than put on the host network. |
-| `network_host` | The host's own network, including localhost services (`--allow network_host`, which implies `network`). For apps that really need them. |
-| `audio`, `gpu` | On by default; `--no-audio` and `--no-gpu` at `add` time, or `--deny` later. Audio includes the microphone. |
+| `network_host` | The host's own network, including localhost services (`--allow network_host`, which implies `network`). For apps that really need them. Landlock (Linux 6.12 or later) keeps the app off the host's abstract unix sockets, such as the X server's; without it the permission is refused. |
+| `audio`, `gpu` | On by default; `--no-audio` and `--no-gpu` at `add` time, or `--deny` later. Audio (the Pulse socket) includes the microphone. |
 | `portals` | The safe set of desktop portals; privileged ones are listed per app with `--add-portal`. |
 | `userns` | Nested user namespaces (Chromium and Electron sandboxes). Weakens isolation, off by default. |
-| `dirs` | Directories mapped into the private home (`--dir` / `--add-dir`). Credentials, browser profiles, shell startup files and system trees are refused. |
+| `dirs` | Directories mapped into the private home (`--dir` / `--add-dir`). Credentials, browser profiles, shell startup files, system trees, `/tmp` and `/var/tmp` (other programs' sockets live there) are refused. |
 | `dbus_filter`, `dbus_own` | Session-bus names the app may talk to (`--dbus`) or own (`--dbus-own`), through `xdg-dbus-proxy`. Desktop namespaces are refused. |
 | `display` | `wayland` (default) or `xwayland`. |
 
-**Temporary grants.** `run APP --dir PATH[:ro|:rw]` and `run APP --file PATH[:rw]` grant access for that run only and are never
-saved. `--file` makes just that one file visible, not the rest of its directory, and appends its path inside the sandbox to
-the app's arguments. Credentials, browser profiles and the like are refused as for directories, and shell startup files are
-never writable. Apps that save by writing a temporary file and renaming it fail on `:rw`. For a standing grant use a
-directory, or the portal file chooser.
+**Temporary grants.** `run APP --dir PATH[:ro|:rw]` and `run APP --file PATH[:rw]` grant access for that run only and
+are never saved. `--file` makes just that one file visible, not the rest of its directory, and appends its path inside
+the sandbox to the app's arguments. Credentials, browser profiles and the like are refused as for directories, and
+shell startup files are never writable. Apps that save by writing a temporary file and renaming it fail on `:rw`. For
+a standing grant use a directory, or the portal file chooser.
 
 Every sandbox also drops all capabilities, has its own PID, IPC and UTS namespaces, a read-only system, a minimal
-`/dev`, a generated `/etc/passwd`, and a seccomp filter. The extracted app tree is hashed and checked at every
-launch.
+`/dev`, a generated `/etc/passwd` and a seccomp filter. Outside `pasta`'s private network, Landlock also keeps it off
+abstract unix sockets created outside the sandbox. The extracted app tree is hashed and checked at every launch.
 
 ## Menu entry and opening files
 
@@ -220,20 +237,22 @@ text, and never runs anything from them.
 ```sh
 appjail index update                  # refresh every catalog: fetch, show what changed, ask before accepting
 appjail index status                  # the sources, their revisions and update times
-appjail index rollback [NAME]         # back to the previous catalog of a source (default: am)
+appjail index rollback [NAME]         # back to the previous catalog of a source (default: appjail-db)
 appjail index add mine --url https://example.org/apps.json    # another catalog (https; fetched in the jail)
 appjail index add local --file ~/apps.json                    # or a local file
-appjail index update mine             # refresh one source (--commit SHA is for am only)
+appjail index update mine             # refresh one source (--commit SHA is for appjail-db only)
 appjail index remove mine
 appjail search editor                 # all sources; with several, each hit shows its source in brackets
 ```
 
 `search` shows 20 results; use `--limit N` or `--all` for more.
 
-**Sources.** The built-in `am` source is the [AM](https://github.com/ivan-hc/AM) application list: `index update` fetches
-its repository in a network-only jail (only the list and the install scripts, no hooks or submodules), reads
-each script as text to find the `SITE=` line, and keeps the result as a catalog. The scripts themselves are not
-kept. Sources you add yourself provide a catalog directly. Every update shows the number of apps, the apps added and
+**Sources.** The built-in `appjail-db` source is the catalog of the sister project
+[appjail-db](https://github.com/alberto743/appjail-db), rebuilt weekly from the [AM](https://github.com/ivan-hc/AM)
+application list. `index update` asks the GitHub API for the latest commit of that repository, downloads its
+`catalog.json` at that commit in a network-only jail and records the commit, so a catalog can be traced to an exact
+state of appjail-db; `index update appjail-db --commit SHA` fetches a chosen commit instead. The catalog is not signed:
+what protects you is HTTPS, the strict parser and the review below. Sources you add yourself provide a catalog directly. Every update shows the number of apps, the apps added and
 removed, and every app whose repository changed, with a loud warning when the owner changed, and asks before it
 replaces the catalog. One previous catalog is kept per source for `index rollback`; sources are stored in
 `~/.local/share/appjail/index/`.
@@ -290,9 +309,10 @@ owner change.
 | `remove APP` | Delete the app and its private home. |
 | `history [APP]` | Recorded changes to the manifests. |
 | `search WORDS` | Suggestions from the catalogs. |
-| `index add\|remove\|update\|rollback\|status` | Manage the catalogs `search` reads (the built-in AM list and any you add). |
+| `index add\|remove\|update\|rollback\|status` | Manage the catalogs `search` reads (the built-in appjail-db list and any you add). |
 | `tools status\|install NAME` | Helper binaries whose URL, size and hash are pinned in appjail's source (`gh` for attestations, `dwarfs` for DwarFS-based AppImages). |
 | `version` | The installed version. |
+| `appjail-gui` (separate command) | The window; see [Graphical interface](#graphical-interface). |
 
 ## Troubleshooting
 
@@ -301,6 +321,7 @@ owner change.
 | bwrap fails with `Operation not permitted` or `setting up uid map: Permission denied` | Unprivileged user namespaces are blocked. On Ubuntu, AppArmor can restrict them (`kernel.apparmor_restrict_unprivileged_userns`); the project's CI relaxes it with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. That changes a system-wide protection, so decide for yourself whether to do it, or give bubblewrap its own AppArmor profile. |
 | `no usable Wayland session` or `Wayland socket not found` | `run` needs a Wayland compositor and `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` in the environment (not available over a plain ssh login). Apps that only speak X11 use `perms APP --display xwayland` (needs `xwayland`). |
 | An app with `network` is refused, naming `passt` | Install `passt`; the app is never put on the host network silently. |
+| An app with `network_host` is refused, naming Landlock | The kernel lacks Landlock ABI 6 (Linux 6.12 or later, with Landlock enabled). Use `network` instead, which keeps the app in a private network namespace. |
 | `GitHub API rate limit reached` | Unauthenticated requests are limited to 60 per hour per address. Set `GITHUB_TOKEN`. |
 | `unsquashfs is not installed` | Install `squashfs-tools`, or accept the offer to run the AppImage's own extractor in a jail with no network. |
 | DwarFS-based AppImage | `appjail tools install dwarfs` fetches the pinned helper. |
@@ -319,7 +340,11 @@ owner change.
   only seen by a full download.
 - A sandboxed app can still do whatever its grants allow. An app with `network` can reach other machines on your LAN.
 - Granting a directory, a portal or a D-Bus name widens what a compromised app can do.
-- The audio permission includes the microphone.
+- The audio permission includes the microphone. It is Pulse only (served by `pipewire-pulse` on PipeWire systems):
+  PipeWire's own socket would also expose cameras and screen casts, so apps that speak only native PipeWire get no
+  audio.
+- Inside the jail only unix, internet and netlink sockets exist (no Bluetooth sockets, for example), and `io_uring`
+  is unavailable; apps that depend on them fail or fall back.
 - x86-64 only. The GNOME and KDE portal backends have not been tested (the GTK backend and a real X11-only AppImage
   have, under headless weston; the portal dialogs themselves are not driven). Real internet IPv6 under `pasta` is
   untested; IPv6 forwarding is tested in a fake network.
@@ -327,13 +352,14 @@ owner change.
   with SIGKILL, an app with `network` is stopped about a second later by a watcher inside its network namespace (a
   small empty directory `appjail-life-*` stays in the runtime directory).
 
-The full design is in [DESIGN.md](DESIGN.md); the reasoning behind each choice, rejected alternatives and deferred features are in [DECISIONS.md](DECISIONS.md).
+The full design is in [DESIGN.md](DESIGN.md); the reasoning behind each choice, rejected alternatives and deferred
+features are in [DECISIONS.md](DECISIONS.md).
 
 ## Development
 
-The code is stdlib-only Python under `src/appjail/`; tests are plain `pytest`. Many tests start real sandboxes and need a Linux
-machine with bubblewrap, `unsquashfs`, `pasta`, a headless Wayland compositor (`weston`) and the other packages in
-`tests/vm/packages.txt`.
+The code is stdlib-only Python under `src/appjail/`; tests are plain `pytest`. Many tests start real sandboxes and
+need a Linux machine with bubblewrap, `unsquashfs`, `pasta`, a headless Wayland compositor (`weston`) and the other
+packages in `tests/vm/packages.txt`.
 
 ```sh
 APPJAIL_INTEGRATION=1 python3 -m pytest

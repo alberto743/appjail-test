@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Ubuntu blocks unprivileged user namespaces with AppArmor where the key exists; bubblewrap needs them
       # (the test guest does not have this restriction). Fail loudly if they are unusable afterwards.
@@ -42,6 +42,8 @@ jobs:
           . /etc/os-release && echo "$PRETTY_NAME, kernel $(uname -r)"
           bwrap --version; pasta --version | head -1; Xwayland -version 2>&1 | head -1
           /usr/libexec/xdg-desktop-portal --version; weston --version; reuse --version; ruff --version; python3 --version
+          pipewire --version | head -2 | tail -1
+          python3 -I -c 'import sys; sys.path.insert(0, "src/appjail"); import landlock; print("Landlock ABI", landlock.abi())'
 
       - name: Run the tests
         env:
@@ -53,7 +55,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install pytest and venv
         run: |

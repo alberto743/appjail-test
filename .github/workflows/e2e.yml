@@ -1,6 +1,6 @@
 name: End to end
 
-# The opt-in suites of CLAUDE.md (real downloads from GitHub, real Sigstore verification, real AM index, packaging),
+# The opt-in suites of CLAUDE.md (real downloads from GitHub, real Sigstore verification, real appjail-db catalog, packaging),
 # kept out of the ordinary CI: run by hand (Actions tab, "Run workflow") and once a week to notice upstream changes.
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Allow unprivileged user namespaces
         run: |

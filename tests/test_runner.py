@@ -7,12 +7,22 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 import pytest
 
-from appjail import appimage, jail, manifest, runner, runtimejail, seccomp, store
+from appjail import (
+    appimage,
+    jail,
+    landlock,
+    manifest,
+    runner,
+    runtimejail,
+    seccomp,
+    store,
+)
 from appjail.jail import RunError
 
 from .helpers import (
@@ -21,6 +31,7 @@ from .helpers import (
     build,
     install,
     integration,
+    outside_dir,
     pairs,
     run_in_jail,
     wait_for,
@@ -76,8 +87,8 @@ def test_audio_sockets_only_when_granted(sandbox, runtime, audio):
     dests = [d for _, d in pairs(args, "--ro-bind")]
     env = dict(pairs(args, "--setenv"))
     rt = f"/run/user/{os.getuid()}"
-    assert (f"{rt}/pipewire-0" in dests) is audio and (f"{rt}/pulse/native" in dests) is audio
-    assert ("PULSE_SERVER" in env) is audio
+    assert (f"{rt}/pulse/native" in dests) is audio and ("PULSE_SERVER" in env) is audio
+    assert f"{rt}/pipewire-0" not in dests  # never: it would expose cameras and screen casts (see test_audio.py)
 
 
 def test_gpu_only_when_granted(sandbox, runtime):
@@ -131,14 +142,39 @@ def test_dirs_map_into_private_home(sandbox, runtime, monkeypatch):
     fake_home = sandbox / "fakehome"
     (fake_home / "Docs").mkdir(parents=True)
     (fake_home / "Out").mkdir()
-    shared = sandbox / "shared"
-    shared.mkdir()
-    kw = build(sandbox, runtime, dirs=("~/Docs", "~/Out:rw", str(shared)))
+    shared = outside_dir()
+    kw = build(sandbox, runtime, dirs=("~/Docs", "~/Out:rw", shared))
     kw["host_home"] = fake_home
     args = runtimejail.runtime_args(**kw)
     assert (str(fake_home / "Docs"), "/home/app/Docs") in pairs(args, "--ro-bind")
     assert (str(fake_home / "Out"), "/home/app/Out") in pairs(args, "--bind")
-    assert (str(shared), str(shared)) in pairs(args, "--ro-bind")
+    assert (shared, shared) in pairs(args, "--ro-bind")
+
+
+@pytest.mark.parametrize("base", ["/tmp", "/var/tmp"])
+def test_shared_temp_dirs_refused_after_symlink_resolution(sandbox, runtime, base):
+    """A home link into /tmp must not get its sockets (X11, tmux, ...) into the jail, not even read-only.
+    The target is a fresh directory there, since the sandbox (and so the fake home) itself lives below /tmp."""
+    fake_home = sandbox / "fakehome"
+    fake_home.mkdir()
+    target = tempfile.mkdtemp(prefix="appjail-test-", dir=base)
+    try:
+        (fake_home / "scratch").symlink_to(target)
+        with pytest.raises(RunError, match="shared by every program"):
+            runtimejail.dir_binds(["~/scratch"], fake_home)
+    finally:
+        os.rmdir(target)
+
+
+def test_a_single_file_in_tmp_can_still_be_granted(sandbox):
+    """Only directories carry other programs' sockets: a download opened from /tmp stays possible."""
+    fd, path = tempfile.mkstemp(prefix="appjail-test-", dir="/tmp")
+    os.close(fd)
+    try:
+        args, dests = runtimejail.file_binds([path], sandbox)
+        assert dests == [path] and (path, path) in pairs(args, "--ro-bind")
+    finally:
+        os.unlink(path)
 
 
 def test_missing_granted_dir_is_an_error(sandbox, runtime):
@@ -297,20 +333,22 @@ def test_passwd_and_private_home_created(sandbox):
     assert home.stat().st_mode & 0o777 == 0o700
 
 
-def test_launch_merges_temporary_directories_without_touching_the_manifest(sandbox, runtime):
+def test_launch_merges_temporary_directories_without_touching_the_manifest(sandbox, runtime, monkeypatch):
     install(sandbox)
-    granted = sandbox / "granted"
-    granted.mkdir()
+    fake_home = sandbox / "fakehome"
+    granted = fake_home / "granted"
+    granted.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
     captured = []
     env = {"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "wayland-test"}
     said = []
     code = runner.launch("app", ["--x"], host_env=env, extract=Extractor(), say=said.append,
-                         runner=lambda argv: captured.append(argv) or 0, extra_dirs=(f"{granted}:rw",),
+                         runner=lambda argv: captured.append(argv) or 0, extra_dirs=("~/granted:rw",),
                          restricted=NO_RESTRICTION)
     assert code == 0
     assert any("wp_security_context_v1" in m for m in said)
     argv = captured[0]
-    assert (str(granted), str(granted)) in pairs(argv, "--bind")
+    assert (str(granted), "/home/app/granted") in pairs(argv, "--bind")
     assert argv[-2:] == ["/app/AppRun", "--x"]
     assert any("Temporary access" in line for line in said)
     assert manifest.load(store.manifest_path("app")).permissions.dirs == ()
@@ -366,7 +404,7 @@ def test_wayland_reachable_and_nothing_else_in_runtime_dir(sandbox, runtime):
 @integration
 def test_audio_sockets_visible_only_when_granted(sandbox, runtime):
     on, off = facts(sandbox, runtime, audio=True), facts(sandbox, runtime, audio=False)
-    assert (on["pipewire"], on["pulse"]) == (True, True)
+    assert (on["pipewire"], on["pulse"]) == (False, True)
     assert (off["pipewire"], off["pulse"]) == (False, False)
 
 
@@ -390,11 +428,11 @@ def test_gpu_nodes_only_when_granted(sandbox, runtime):
 
 @integration
 def test_granted_directories_modes(sandbox, runtime):
-    ro, rw = sandbox / "ro", sandbox / "rw"
-    ro.mkdir()
-    rw.mkdir()
-    script = FACTS.replace('print(json.dumps({', f'print(json.dumps({{"w_ro": writable("{ro}/x"), "w_rw": writable("{rw}/x"), ')
-    proc = run_in_jail(sandbox, runtime, script=script, dirs=(str(ro), f"{rw}:rw"))
+    fake_home = sandbox / "fakehome"
+    (fake_home / "ro").mkdir(parents=True)
+    (fake_home / "rw").mkdir()
+    script = FACTS.replace('print(json.dumps({', 'print(json.dumps({"w_ro": writable("/home/app/ro/x"), "w_rw": writable("/home/app/rw/x"), ')
+    proc = run_in_jail(sandbox, runtime, script=script, host_home=fake_home, dirs=("~/ro", "~/rw:rw"))
     assert proc.returncode == 0, proc.stderr
     r = json.loads(proc.stdout)
     assert (r["w_ro"], r["w_rw"]) == (False, True)
@@ -465,23 +503,30 @@ def test_restricted_wayland_socket_replaces_the_host_one(sandbox, runtime):
 @integration
 @pytest.mark.skipif(not all(shutil.which(c) for c in ("weston", "Xwayland", "xdpyinfo")),
                     reason="weston, xwayland and x11-utils are installed in the test guest")
-def test_x11_client_runs_through_a_private_xwayland(sandbox):
+@pytest.mark.parametrize("network_host", [False, True])
+def test_x11_client_runs_through_a_private_xwayland(sandbox, network_host):
+    """With network_host the jail shares the host's abstract socket namespace, so it runs in its Landlock domain as
+    `run` starts it: the private Xwayland's own socket, made inside the domain, must still be reachable."""
     rt = Path(f"/run/user/{os.getuid()}")
     if not rt.is_dir():
         pytest.skip("no /run/user/<uid> in this session")
+    if network_host and not landlock.available():
+        pytest.skip("needs Landlock ABI 6")
     log = open(sandbox / "weston.log", "w")
     weston = subprocess.Popen(["weston", "--backend=headless", "--renderer=pixman", "--socket=appjail-xtest"],
                               env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(rt)}, stdout=log, stderr=log)
     try:
         if not wait_for(lambda: (rt / "appjail-xtest").exists(), 5.0):
             pytest.skip("weston headless did not start: " + (sandbox / "weston.log").read_text()[-300:])
-        kw = build(sandbox, rt, audio=False, display="xwayland")
+        net = {"network": True, "network_host": True} if network_host else {}
+        kw = build(sandbox, rt, audio=False, display="xwayland", **net)
         kw["host_env"] = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": "appjail-xtest"}
         (kw["root"] / "AppRun").write_text(
             "#!/bin/sh\n/usr/bin/xdpyinfo > /app/out.txt 2>&1; echo \"display=$DISPLAY wl=$WAYLAND_DISPLAY\" >> /app/out.txt\n"
             .replace("/app/out.txt", "/home/app/out.txt"))
         (kw["root"] / "AppRun").chmod(0o755)
-        proc = jail.supervise([jail.find_bwrap(), *runtimejail.runtime_args(**kw)], timeout=30)
+        argv = [jail.find_bwrap(), *runtimejail.runtime_args(**kw)]
+        proc = jail.supervise(landlock.wrap(argv) if network_host else argv, timeout=30)
         assert (kw["home"] / "out.txt").exists(), f"the app never ran: {proc.stderr}"
         text = (kw["home"] / "out.txt").read_text()
         assert proc.returncode == 0 and "name of display" in text, text + proc.stderr
