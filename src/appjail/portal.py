@@ -15,6 +15,7 @@ sees, never into the app's jail: the app can neither read nor forge it, and cann
 (the alternative, `org.freedesktop.host.portal.Registry`, lets an app claim any id).
 """
 
+import contextlib
 import json
 import os
 import re
@@ -23,7 +24,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import grants
+from . import grants, store
 from .jail import RunError
 
 ID_PREFIX = "app.appjail."
@@ -86,13 +87,11 @@ def activate_documents(host_env, timeout=5.0):
     env = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": rt}
     if host_env.get("DBUS_SESSION_BUS_ADDRESS"):
         env["DBUS_SESSION_BUS_ADDRESS"] = host_env["DBUS_SESSION_BUS_ADDRESS"]
-    try:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run([dbus_send, "--session", "--print-reply", f"--reply-timeout={int(timeout * 1000)}",
                         f"--dest={DOCUMENTS_NAME}", "/org/freedesktop/portal/documents",
                         "org.freedesktop.portal.Documents.GetMountPoint"],
                        env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout + 2)
-    except (OSError, subprocess.SubprocessError):
-        pass
 
 
 def doc_dir(runtime_dir, app, host_env=None):
@@ -182,13 +181,9 @@ class Instance:
 
     def child_started(self, pid):
         """Publish the app jail's init pid, as bwrap's status reports it; the portal needs it."""
-        tmp = self.dir / "bwrapinfo.json.tmp"
-        tmp.write_text(json.dumps({"child-pid": int(pid)}), encoding="utf-8")
-        os.replace(tmp, self.dir / "bwrapinfo.json")
+        store.atomic_write(self.dir / "bwrapinfo.json", json.dumps({"child-pid": int(pid)}))
 
     def __exit__(self, *exc):
         shutil.rmtree(self.dir, ignore_errors=True)
-        try:
+        with contextlib.suppress(OSError):
             self.dir.parent.rmdir()
-        except OSError:
-            pass
