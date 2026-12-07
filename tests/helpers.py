@@ -8,12 +8,22 @@ import hashlib
 import os
 import shutil
 import struct
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from appjail import appimage, cli, dbusproxy, github, jail, manifest, seccomp, store
+from appjail import (
+    appimage,
+    cli,
+    dbusproxy,
+    github,
+    jail,
+    manifest,
+    runtimejail,
+    seccomp,
+    store,
+)
 from appjail.cli import Abort
 from appjail.manifest import Manifest, Permissions
 
@@ -39,7 +49,7 @@ FAKE_APPIMAGE = b"\x7fELF\x02\x01\x01\x00AI\x02" + b"payload" * 10
 SHA = hashlib.sha256(FAKE_APPIMAGE).hexdigest()
 
 
-NOW = datetime(2026, 10, 17, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 17, tzinfo=UTC)
 
 
 class FakeClient:
@@ -97,7 +107,7 @@ class Harness:
     def assert_nothing_installed(self, name="app"):
         assert not store.manifest_path(name).exists()
         assert not store.app_dir(name).exists()
-        assert list(store.staging_root().iterdir()) == []
+        assert not store.staging_root().exists() or list(store.staging_root().iterdir()) == []
 
 
 class Script(cli.Console):
@@ -123,14 +133,15 @@ class Script(cli.Console):
         return "\n".join(self.lines)
 
 
-def asset(name="App-1.0-x86_64.AppImage", sha=SHA, size=len(FAKE_APPIMAGE)):
+def asset(name="App-1.0-x86_64.AppImage", sha=SHA, size=None):
+    size = len(FAKE_APPIMAGE) if size is None else size
     return github.Asset(name, size, sha, f"https://github.com/o/App/releases/download/v1.0/{name}")
 
 
 def info(**kw):
-    base = dict(full_name="o/App", owner="o", owner_id=42, owner_type="User", owner_created_at="2015-01-02T03:04:05Z",
-                stars=500, fork=False, parent="", archived=False, description="An app",
-                html_url="https://github.com/o/App", renamed=False)
+    base = {"full_name": "o/App", "owner": "o", "owner_id": 42, "owner_type": "User", "owner_created_at": "2015-01-02T03:04:05Z",
+                "stars": 500, "fork": False, "parent": "", "archived": False, "description": "An app",
+                "html_url": "https://github.com/o/App", "renamed": False}
     base.update(kw)
     return github.RepoInfo(**base)
 
@@ -145,26 +156,82 @@ NEW_IMAGE = FAKE_APPIMAGE + b"-v2"
 NEW_SHA = hashlib.sha256(NEW_IMAGE).hexdigest()
 
 
-T0 = datetime(2026, 10, 17, tzinfo=timezone.utc)
+T0 = datetime(2026, 10, 17, tzinfo=UTC)
 
 
-def release2(sha=NEW_SHA, tag="v2.0", published="2026-10-10T00:00:00Z", name="App-2.0-x86_64.AppImage", size=len(NEW_IMAGE)):
+def release2(sha=NEW_SHA, tag="v2.0", published="2026-10-10T00:00:00Z", name="App-2.0-x86_64.AppImage", size=None):
+    size = len(NEW_IMAGE) if size is None else size
     a = github.Asset(name, size, sha, f"https://github.com/o/App/releases/download/{tag}/{name}")
     return github.Release(tag, published, False, f"https://github.com/o/App/releases/tag/{tag}", (a,))
 
 
-def installed(h, **kw):  # noqa: F811
+def installed(h, **kw):
     h.add(**kw)
     return store.manifest_path("app")
 
 
 def update(h, client, answers=("y",), days=7, now=T0, app="app", extra=(), download=None, extract=None,
-           extract_ok=lambda: True):
+           extract_ok=lambda: True, **kw):
     console = Script(answers)
     args = cli.build_parser().parse_args(["update", *([app] if app else []), "--quarantine", str(days), *extra])
     code = cli.cmd_update(args, client, console, download=download or h.download(NEW_IMAGE), now=now,
-                          extract=extract or h.extract, extract_ok=extract_ok)
+                          extract=extract or h.extract, extract_ok=extract_ok, **kw)
     return code, console
+
+
+class UrlServer:
+    """A stand-in for the jailed URL fetcher: serves `content`, answers the cheap check like fetcher.check does."""
+
+    def __init__(self, content=FAKE_APPIMAGE, etag='"e1"', ranges=True):
+        self.content, self.etag, self.ranges = content, etag, ranges
+        self.last_modified = "Tue, 20 Oct 2026 08:00:00 GMT"
+        self.http_hop = False
+        self.downloads, self.checks = 0, []
+
+    def download(self, url, stage, filename, max_size):
+        self.downloads += 1
+        path = Path(stage) / filename
+        path.write_bytes(self.content)
+        return path, {"size": len(self.content), "final_url": url, "http_hop": self.http_hop, "etag": self.etag,
+                      "last_modified": self.last_modified}
+
+    def check(self, url, stage, etag=None, last_modified=None):
+        from appjail import fetcher
+        self.checks.append((etag, last_modified))
+        if etag and etag == self.etag:
+            return {"status": "unchanged"}
+        got = {"etag": self.etag, "last_modified": self.last_modified}
+        if not self.ranges:
+            return {"status": "no-range", **got}
+        probe = Path(stage) / "probe"
+        probe.write_bytes(self.content)
+        size, chunks = fetcher.fingerprint_file(probe)
+        return {"status": "fingerprint", "size": size, "chunks": chunks, **got}
+
+    @property
+    def kw(self):
+        return {"download_url": self.download, "check_url": self.check}
+
+
+URL_APP = "https://example.org/dl/App.AppImage"
+
+
+def install_url(h, server, *extra, answers=("y",)):
+    """`add --url` of a stand-in server as the app 'app'."""
+    from appjail import cmd_addimage
+    console = Script(answers)
+    args = cli.build_parser().parse_args(["add", "--url", URL_APP, "--name", "app", *extra])
+    cmd_addimage.cmd_add_url(args, console, download_url=server.download, extract=h.extract, extract_ok=lambda: True, now=NOW)
+    server.downloads = 0  # counts what the update does
+    return console
+
+
+def install_file(h, path, *extra, answers=("y",)):
+    from appjail import cmd_addimage
+    console = Script(answers)
+    args = cli.build_parser().parse_args(["add", "--file", str(path), "--name", "app", *extra])
+    cmd_addimage.cmd_add_file(args, console, extract=h.extract, extract_ok=lambda: True, now=NOW)
+    return console
 
 
 needs_proxy = pytest.mark.skipif(not os.access(dbusproxy.PROXY, os.X_OK) or not shutil.which("dbus-daemon"),
@@ -193,8 +260,8 @@ def build(sandbox, runtime, **perms):
     home = sandbox / "home"
     home.mkdir(exist_ok=True)
     env = {"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "wayland-test", "LANG": "it_IT.UTF-8", "SECRET": "x"}
-    kw = dict(root=root, home=home, etc_dir=etc, perms=Permissions(**perms), uid=os.getuid(), host_env=env,
-              command=["/app/AppRun"], host_home=Path.home())
+    kw = {"root": root, "home": home, "etc_dir": etc, "perms": Permissions(**perms), "uid": os.getuid(), "host_env": env,
+              "command": ["/app/AppRun"], "host_home": Path.home()}
     return kw
 
 
@@ -248,7 +315,7 @@ def run_in_jail(sandbox, runtime, script=FACTS, extra=(), **perms):
     kw["command"] = ["/app/AppRun", *extra]
     fd = seccomp.open_fd(kw["perms"].userns)
     try:
-        args = jail.runtime_args(**kw, seccomp_fd=fd)
+        args = runtimejail.runtime_args(**kw, seccomp_fd=fd)
         return jail.supervise([jail.find_bwrap(), *args], timeout=60, pass_fds=(fd,))
     finally:
         os.close(fd)
@@ -258,7 +325,7 @@ def install(sandbox, name="app", content=b"image-bytes", sha=None, **perms):
     store.appimage_path(name).parent.mkdir(parents=True, exist_ok=True)
     store.appimage_path(name).write_bytes(content)
     digest = appimage.sha256_file(store.appimage_path(name))
-    m = Manifest(name=name, source="o/r", asset_pattern="*", version="v1", sha256=sha or digest,
+    m = Manifest(name=name, source="github:o/r", asset_pattern="*", version="v1", sha256=sha or digest,
                  evidence_tier=3, published_at="2026-01-01T00:00:00Z", permissions=Permissions(**perms))
     manifest.dump(store.manifest_path(name), m)
     return digest

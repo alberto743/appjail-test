@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from appjail import dbusproxy, jail, manifest, runner
+from appjail import dbusproxy, grants, jail, manifest, runner, runtimejail
 from appjail.jail import RunError
 from appjail.manifest import ManifestError, Permissions
-from .helpers import NO_RESTRICTION, build, integration, needs_proxy, pairs
 
+from .helpers import NO_RESTRICTION, build, integration, needs_proxy, pairs
 
 NAMES = ("org.freedesktop.Notifications", "org.mpris.MediaPlayer2.*", "org.kde.StatusNotifierWatcher")
 
@@ -23,7 +23,7 @@ NAMES = ("org.freedesktop.Notifications", "org.mpris.MediaPlayer2.*", "org.kde.S
 
 @pytest.mark.parametrize("name", NAMES + ("org.example.App", "org.example.App.*"))
 def test_ordinary_names_are_accepted(name):
-    assert manifest.check_dbus_name(name) == name
+    assert grants.check_dbus_name(name) == name
 
 
 @pytest.mark.parametrize("name", [
@@ -33,11 +33,11 @@ def test_ordinary_names_are_accepted(name):
 ])
 def test_names_that_hand_over_the_host_are_refused(name):
     with pytest.raises(ManifestError):
-        manifest.check_dbus_name(name)
+        grants.check_dbus_name(name)
 
 
 def test_blocked_names_are_refused_when_loading_a_manifest():
-    text = manifest.dumps(manifest.Manifest("a", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z",
+    text = manifest.dumps(manifest.Manifest("a", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage",
                                             permissions=Permissions(dbus_filter=("org.example.A",))))
     with pytest.raises(ManifestError):
         manifest.loads(text.replace("org.example.A", "org.freedesktop.systemd1"))
@@ -48,7 +48,7 @@ OWN = ("org.mpris.MediaPlayer2.myplayer", "org.example.App", "org.example.App.*"
 
 @pytest.mark.parametrize("name", OWN)
 def test_ordinary_owned_names_are_accepted(name):
-    assert manifest.check_dbus_own(name) == name
+    assert grants.check_dbus_own(name) == name
 
 
 @pytest.mark.parametrize("name", [
@@ -58,11 +58,11 @@ def test_ordinary_owned_names_are_accepted(name):
 ])
 def test_owning_desktop_services_is_refused(name):
     with pytest.raises(ManifestError):
-        manifest.check_dbus_own(name)
+        grants.check_dbus_own(name)
 
 
 def test_dbus_own_round_trips_and_is_checked_when_loading():
-    m = manifest.Manifest("a", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z",
+    m = manifest.Manifest("a", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage",
                           permissions=Permissions(dbus_own=("org.example.A",)))
     text = manifest.dumps(m)
     assert manifest.loads(text).permissions.dbus_own == ("org.example.A",)
@@ -86,7 +86,7 @@ def test_rules_add_own_policy_and_a_bus_is_needed():
 
 def test_dbus_own_without_proxy_socket_is_refused(sandbox, runtime):
     with pytest.raises(RunError, match="filtered bus socket"):
-        jail.runtime_args(**build(sandbox, runtime, dbus_own=("org.example.A",)))
+        runtimejail.runtime_args(**build(sandbox, runtime, dbus_own=("org.example.A",)))
 
 
 @pytest.mark.parametrize("env,expected", [
@@ -127,25 +127,25 @@ def test_proxy_runs_in_its_own_jail_without_network_or_home(tmp_path):
 
 
 def test_app_jail_gets_only_the_filtered_socket(sandbox, runtime):
-    args = jail.runtime_args(**build(sandbox, runtime, dbus_filter=NAMES[:1]), dbus_socket="/x/bus")
+    args = runtimejail.runtime_args(**build(sandbox, runtime, dbus_filter=NAMES[:1]), dbus_socket="/x/bus")
     assert ("/x/bus", f"/run/user/{os.getuid()}/bus") in pairs(args, "--ro-bind")
     env = dict(pairs(args, "--setenv"))
     assert env["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path=/run/user/{os.getuid()}/bus"
 
 
 def test_no_bus_without_dbus_filter(sandbox, runtime):
-    args = jail.runtime_args(**build(sandbox, runtime))
+    args = runtimejail.runtime_args(**build(sandbox, runtime))
     assert "DBUS_SESSION_BUS_ADDRESS" not in dict(pairs(args, "--setenv"))
 
 
 def test_filtered_manifest_without_proxy_socket_is_refused(sandbox, runtime):
     with pytest.raises(RunError, match="filtered bus socket"):
-        jail.runtime_args(**build(sandbox, runtime, dbus_filter=NAMES[:1]))
+        runtimejail.runtime_args(**build(sandbox, runtime, dbus_filter=NAMES[:1]))
 
 
 def test_portals_stay_refused(sandbox, runtime):
     with pytest.raises(RunError, match="portals"):
-        jail.runtime_args(**build(sandbox, runtime, portals=True), dbus_socket="/x/bus")
+        runtimejail.runtime_args(**build(sandbox, runtime, portals=True), dbus_socket="/x/bus")
 
 
 def test_proxy_failure_is_reported_and_cleaned_up(runtime, monkeypatch):
@@ -154,9 +154,9 @@ def test_proxy_failure_is_reported_and_cleaned_up(runtime, monkeypatch):
     s.bind(str(runtime / "bus"))
     s.listen(1)
     monkeypatch.setattr(dbusproxy, "PROXY", "/bin/false")
-    with pytest.raises(RunError, match="did not start"):
-        with dbusproxy.Proxy(Permissions(dbus_filter=NAMES[:1]), {"XDG_RUNTIME_DIR": str(runtime)}):
-            pass
+    with (pytest.raises(RunError, match="did not start"),
+          dbusproxy.Proxy(Permissions(dbus_filter=NAMES[:1]), {"XDG_RUNTIME_DIR": str(runtime)})):
+        pass
     assert [p.name for p in runtime.iterdir() if p.name.startswith("appjail-")] == []
 
 
@@ -174,7 +174,7 @@ def test_launch_wraps_the_run_in_the_proxy(sandbox, runtime, monkeypatch):
         def __exit__(self, *a):
             events.append("stop")
 
-    m = manifest.Manifest("app", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z",
+    m = manifest.Manifest("app", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage",
                           permissions=Permissions(dbus_filter=NAMES[:1]))
     kw = build(sandbox, runtime, dbus_filter=NAMES[:1])
     monkeypatch.setattr(runner, "prepare", lambda *a, **k: (m, kw["root"], kw["home"], kw["etc_dir"]))
@@ -223,7 +223,7 @@ def test_filtered_bus_end_to_end(sandbox, runtime, session_bus):
         kw = build(sandbox, runtime, dbus_filter=perms.dbus_filter)
         (kw["root"] / "AppRun").write_text(PROBE)
         (kw["root"] / "AppRun").chmod(0o755)
-        proc = jail.supervise([jail.find_bwrap(), *jail.runtime_args(**kw, dbus_socket=sock)], timeout=60)
+        proc = jail.supervise([jail.find_bwrap(), *runtimejail.runtime_args(**kw, dbus_socket=sock)], timeout=60)
     assert proc.returncode == 0, proc.stderr
     r = json.loads(proc.stdout)
     assert r["addr"] == f"unix:path=/run/user/{os.getuid()}/bus"
@@ -271,7 +271,7 @@ def test_owning_a_granted_name_end_to_end(sandbox, runtime, session_bus):
         kw = build(sandbox, runtime, dbus_own=perms.dbus_own)
         (kw["root"] / "AppRun").write_text(OWN_PROBE)
         (kw["root"] / "AppRun").chmod(0o755)
-        proc = jail.supervise([jail.find_bwrap(), *jail.runtime_args(**kw, dbus_socket=sock)], timeout=60)
+        proc = jail.supervise([jail.find_bwrap(), *runtimejail.runtime_args(**kw, dbus_socket=sock)], timeout=60)
     assert proc.returncode == 0, proc.stderr
     r = json.loads(proc.stdout)
     assert r["owned"] == "ok" and r["wild"] == "ok"

@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from appjail import dbusproxy, jail, manifest, portal, runner
+from appjail import dbusproxy, grants, jail, manifest, portal, runner, runtimejail
 from appjail.jail import RunError
-from appjail.portal import bus_call as real_bus_call
 from appjail.manifest import Manifest, ManifestError, Permissions
-from .helpers import NO_RESTRICTION, build, integration, needs_proxy, pairs
+from appjail.portal import bus_call as real_bus_call
 
+from .helpers import NO_RESTRICTION, build, integration, needs_proxy, pairs
 
 HERE = Path(__file__).parent / "portal"
 
@@ -66,7 +66,7 @@ def test_no_portals_means_no_interfaces_and_no_rules():
 
 def test_safe_set_and_opt_ins():
     p = Permissions(portals=True)
-    assert portal.interfaces(p) == manifest.PORTAL_SAFE
+    assert portal.interfaces(p) == grants.PORTAL_SAFE
     p = Permissions(portals=True, portal_interfaces=("OpenURI",))
     assert "OpenURI" in portal.interfaces(p) and "Screenshot" not in portal.interfaces(p)
     rules = portal.proxy_rules(p)
@@ -78,14 +78,14 @@ def test_safe_set_and_opt_ins():
 @pytest.mark.parametrize("name", ["Flatpak", "DynamicLauncher", "Nonsense", "openuri", ""])
 def test_never_and_unknown_interfaces_are_refused(name):
     with pytest.raises(ManifestError):
-        manifest.check_portal_interface(name)
+        grants.check_portal_interface(name)
 
 
 def test_manifest_round_trip_and_consistency():
-    m = Manifest("a", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z",
+    m = Manifest("a", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage",
                  permissions=Permissions(portals=True, portal_interfaces=("OpenURI", "Screenshot")))
     assert manifest.loads(manifest.dumps(m)).permissions.portal_interfaces == ("OpenURI", "Screenshot")
-    bad = Manifest("a", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z",
+    bad = Manifest("a", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage",
                    permissions=Permissions(portal_interfaces=("OpenURI",)))
     with pytest.raises(ManifestError, match="needs portals"):
         manifest.dumps(bad)
@@ -106,7 +106,7 @@ def test_identity_is_bound_into_the_proxy_jail_only(sandbox, runtime, tmp_path):
     args = dbusproxy.proxy_args("/run/user/1/bus", tmp_path, perms, 7, identity=info)
     assert (str(info), "/.flatpak-info") in pairs(args, "--ro-bind")
     assert "--filter" in args and any(a.startswith("--call=org.freedesktop.portal.Desktop=") for a in args)
-    app = jail.runtime_args(**build(sandbox, runtime, portals=True), dbus_socket="/x/bus", portal_docs=sandbox)
+    app = runtimejail.runtime_args(**build(sandbox, runtime, portals=True), dbus_socket="/x/bus", portal_docs=sandbox)
     assert "/.flatpak-info" not in [a for a in app if isinstance(a, str)]
     assert (str(sandbox), f"/run/user/{os.getuid()}/doc") in pairs(app, "--bind")
     assert dict(pairs(app, "--setenv"))["GTK_USE_PORTAL"] == "1"
@@ -114,13 +114,13 @@ def test_identity_is_bound_into_the_proxy_jail_only(sandbox, runtime, tmp_path):
 
 def test_portals_need_the_proxy_and_the_document_directory(sandbox, runtime):
     with pytest.raises(RunError, match="filtered bus socket"):
-        jail.runtime_args(**build(sandbox, runtime, portals=True))
+        runtimejail.runtime_args(**build(sandbox, runtime, portals=True))
     with pytest.raises(RunError, match="document portal"):
-        jail.runtime_args(**build(sandbox, runtime, portals=True), dbus_socket="/x/bus")
+        runtimejail.runtime_args(**build(sandbox, runtime, portals=True), dbus_socket="/x/bus")
 
 
 def test_status_and_block_fds_are_passed_to_bwrap(sandbox, runtime):
-    args = jail.runtime_args(**build(sandbox, runtime), status_fd=11, block_fd=12)
+    args = runtimejail.runtime_args(**build(sandbox, runtime), status_fd=11, block_fd=12)
     assert args[args.index("--json-status-fd") + 1] == "11" and args[args.index("--block-fd") + 1] == "12"
 
 
@@ -183,7 +183,7 @@ def test_file_chooser_through_the_real_portal(sandbox, runtime, portal_stack, mo
     env, log = portal_stack
     perms = {"portals": True}
     kw = app_root(sandbox, runtime, perms)
-    m = Manifest("app", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", permissions=Permissions(**perms))
+    m = Manifest("app", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage", permissions=Permissions(**perms))
     monkeypatch.setattr(runner, "prepare", lambda *a, **k: (m, kw["root"], kw["home"], kw["etc_dir"]))
     code = runner.launch("app", host_env=env | {"WAYLAND_DISPLAY": "wayland-test"}, restricted=NO_RESTRICTION)
     out = capfd.readouterr()
@@ -203,10 +203,10 @@ def test_file_chooser_through_the_real_portal(sandbox, runtime, portal_stack, mo
 @needs_proxy
 @needs_portal
 def test_revoking_a_grant_made_through_the_real_portal(sandbox, runtime, portal_stack, monkeypatch, capfd):
-    env, log = portal_stack
+    env, _log = portal_stack
     perms = {"portals": True}
     kw = app_root(sandbox, runtime, perms)
-    m = Manifest("app", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", permissions=Permissions(**perms))
+    m = Manifest("app", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage", permissions=Permissions(**perms))
     monkeypatch.setattr(runner, "prepare", lambda *a, **k: (m, kw["root"], kw["home"], kw["etc_dir"]))
     assert runner.launch("app", host_env=env | {"WAYLAND_DISPLAY": "wayland-test"}, restricted=NO_RESTRICTION) == 0
     capfd.readouterr()
@@ -229,7 +229,7 @@ def test_opt_in_interface_reaches_the_portal(sandbox, runtime, portal_stack, mon
     env, _ = portal_stack
     perms = {"portals": True, "portal_interfaces": ("OpenURI",)}
     kw = app_root(sandbox, runtime, perms)
-    m = Manifest("app", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", permissions=Permissions(**perms))
+    m = Manifest("app", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage", permissions=Permissions(**perms))
     monkeypatch.setattr(runner, "prepare", lambda *a, **k: (m, kw["root"], kw["home"], kw["etc_dir"]))
     assert runner.launch("app", host_env=env | {"WAYLAND_DISPLAY": "wayland-test"}, restricted=NO_RESTRICTION) == 0
     r = json.loads(capfd.readouterr().out.strip().splitlines()[-1])
@@ -245,7 +245,7 @@ def test_portals_work_for_an_app_in_the_pasta_namespace(sandbox, runtime, portal
     env, log = portal_stack
     perms = {"portals": True, "network": True, "network_host": host_net}  # without network_host the app runs behind pasta
     kw = app_root(sandbox, runtime, perms)
-    m = Manifest("app", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", permissions=Permissions(**perms))
+    m = Manifest("app", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage", permissions=Permissions(**perms))
     monkeypatch.setattr(runner, "prepare", lambda *a, **k: (m, kw["root"], kw["home"], kw["etc_dir"]))
     code = runner.launch("app", host_env=env | {"WAYLAND_DISPLAY": "wayland-test"}, restricted=NO_RESTRICTION)
     out = capfd.readouterr()
@@ -296,7 +296,7 @@ def test_real_gtk_backend_answers_through_the_filtered_bus(sandbox, runtime, gtk
     kw = build(sandbox, runtime, **perms)
     (kw["root"] / "AppRun").write_text("#!/usr/bin/python3\n" + (HERE / "client_real.py").read_text())
     (kw["root"] / "AppRun").chmod(0o755)
-    m = Manifest("app", "o/a", "*.AppImage", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", permissions=Permissions(**perms))
+    m = Manifest("app", "github:o/a", "v1", "a" * 64, 3, "2026-01-01T00:00:00Z", asset_pattern="*.AppImage", permissions=Permissions(**perms))
     monkeypatch.setattr(runner, "prepare", lambda *a, **k: (m, kw["root"], kw["home"], kw["etc_dir"]))
     code = runner.launch("app", host_env=env, say=lambda *_: None, restricted=NO_RESTRICTION)
     out = capfd.readouterr()

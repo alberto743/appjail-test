@@ -37,9 +37,40 @@ def test_tools_without_subcommand_shows_its_help(capsys):
     assert "install" in err
 
 
-@pytest.mark.parametrize("argv, option", [(["add"], "--prerelease"), (["remove"], "app")])
+@pytest.mark.parametrize("argv, option", [(["remove"], "app"), (["perms"], "--allow")])
 def test_missing_positional_shows_the_command_help(capsys, argv, option):
     err = run_failing(capsys, argv)
     assert f"appjail {argv[0]}: error:" in err
     assert "positional arguments" in err
     assert option in err
+
+
+def test_version_command_and_flag_print_the_installed_version(capsys, monkeypatch):
+    monkeypatch.setattr(cli.metadata, "version", lambda name: "4.5.6.dev2+gabc1234")
+    assert cli.main(["version"]) == 0
+    assert capsys.readouterr().out.strip() == "appjail 4.5.6.dev2+gabc1234"
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--version"])
+    assert e.value.code == 0
+    assert capsys.readouterr().out.strip() == "appjail 4.5.6.dev2+gabc1234"
+
+
+def test_version_is_unknown_when_the_package_is_not_installed(monkeypatch):
+    def missing(name):
+        raise cli.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(cli.metadata, "version", missing)
+    assert cli.version_string() == "unknown"
+
+
+def test_ctrl_c_at_a_prompt_ends_cleanly(monkeypatch):
+    class Out(cli.Console):
+        def __init__(self):
+            self.lines = []
+
+        def out(self, line=""):
+            self.lines.append(line)
+
+    monkeypatch.setitem(cli.COMMANDS, "list", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    console = Out()
+    assert cli.main(["list"], console=console) == 130 and console.lines == ["interrupted"]

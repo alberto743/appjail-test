@@ -7,7 +7,7 @@ python3               # the interpreter appjail and the tests run on
 python3-pytest        # test runner (development dependency only)
 reuse                 # `reuse lint`: SPDX/REUSE compliance check
 python3-venv          # venv with pip: the packaging test installs appjail the way a user would (pip downloads hatchling)
-python3-pyflakes      # static check for unused names, undefined names and shadowing (tests/test_lint.py)
+python3-pip           # installs the pinned ruff (tests/vm/install-ruff.sh): no distribution package
 ca-certificates       # TLS roots for the HTTPS tests (GitHub API, downloads)
 weston                # headless Wayland compositor and weston-simple-shm test client
 sway                  # headless wlroots compositor: offers wp_security_context_v1, which weston 14 does not
@@ -32,3 +32,6 @@ python3-gi            # GLib main loop for python3-dbus
 xwayland              # rootless X server for display = "xwayland" (run inside the app's jail)
 x11-utils             # xdpyinfo and xwininfo, the X11 clients used by the Xwayland tests
 passt                 # pasta: private network namespace for the download, attestation and index jails and for every app with `network` (required there)
+librsvg2-bin          # rsvg-convert: SVG menu icons are rendered to PNG inside a jail (tests/test_desktop.py)
+desktop-file-utils    # desktop-file-validate and update-desktop-database for the generated menu entries
+libglib2.0-bin        # gio: tests/test_e2e.py opens a file through the generated menu entry with `gio launch` / `gio open`

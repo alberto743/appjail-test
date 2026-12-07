@@ -13,10 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from appjail import jail, wayland
+from appjail import jail, runtimejail, wayland
 from appjail.jail import RunError
-from .helpers import build, integration
 
+from .helpers import build, integration
 
 
 def event(obj, opcode, payload=b""):
@@ -92,12 +92,12 @@ def compositor(sandbox):
 
 
 def test_globals_are_listed(compositor):
-    c, env = compositor(["wl_compositor", "zwlr_screencopy_manager_v1"])
+    _c, env = compositor(["wl_compositor", "zwlr_screencopy_manager_v1"])
     assert wayland.advertised(env) == {"wl_compositor", "zwlr_screencopy_manager_v1"}
 
 
 def test_no_protocol_means_no_restricted_socket(compositor):
-    c, env = compositor(["wl_compositor"])
+    _c, env = compositor(["wl_compositor"])
     with wayland.RestrictedSocket(env) as path:
         assert path is None
 
@@ -113,10 +113,9 @@ def test_restricted_socket_is_registered_and_cleaned_up(compositor):
 
 
 def test_protocol_error_is_reported_and_leaves_nothing(compositor):
-    c, env = compositor([wayland.MANAGER], fail_commit=True)
-    with pytest.raises(RunError, match="boom"):
-        with wayland.RestrictedSocket(env):
-            pass
+    _c, env = compositor([wayland.MANAGER], fail_commit=True)
+    with pytest.raises(RunError, match="boom"), wayland.RestrictedSocket(env):
+        pass
     assert not list(Path(env["XDG_RUNTIME_DIR"]).glob("appjail-wl-*"))
 
 
@@ -161,7 +160,7 @@ def test_real_compositor_hides_privileged_protocols(sandbox):
             kw["host_env"] = env
             (kw["root"] / "AppRun").write_text("#!/bin/sh\nexec /usr/bin/timeout 3 /usr/bin/weston-simple-shm\n")
             (kw["root"] / "AppRun").chmod(0o755)
-            proc = jail.supervise([jail.find_bwrap(), *jail.runtime_args(**kw, wayland_socket=path)], timeout=30)
+            proc = jail.supervise([jail.find_bwrap(), *runtimejail.runtime_args(**kw, wayland_socket=path)], timeout=30)
             assert proc.returncode == 124, proc.stderr  # still running at the timeout = it connected
         assert not Path(path).parent.exists()
     finally:
