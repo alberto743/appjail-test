@@ -1,10 +1,12 @@
 # A filtering Wayland proxy: design
 
-A design, not a decision. Nothing here is built, and the item stays deferred in
-[Deferred and planned work](../decisions/deferred.md) until the maintainer decides. Today's behaviour is on
-[Wayland](../understand/desktop/wayland.md) and the rule it applies on
-[Unknown Wayland interfaces are refused](../decisions/desktop/wayland-allowlist.md). Written in December 2026, after KDE
-answered that KWin keeps its privileged globals on restricted sockets by design.
+The design of work approved by the maintainer in December 2026, kept as the record of how it was planned. It is built:
+the decision is [Wayland goes through a filtering proxy](../decisions/desktop/wayland-proxy.md), and the behaviour is
+described on [Wayland](../understand/desktop/wayland.md). Four things changed while building it (listed on the decision
+page): every `gtk_surface1.present` is dropped, not only those with the timestamp 0; the proxy connects to the
+compositor once per client, through the socket bound read-only into its jail; `run` makes the listening socket and hands
+it over; and `run --verbose` is the verbose log. Written in December 2026, after KDE answered that KWin keeps its
+privileged globals on restricted sockets by design.
 
 ## The problem
 
@@ -48,7 +50,8 @@ What changes for the user:
   screenshot tool or a panel. With it the app gets the compositor's socket directly, as it does today.
 - **Accepted limits end.** `wp_drm_lease_device_v1` is hidden. The `gtk_shell1` exception keeps the interface but
   loses its focus requests.
-- **A new limit.** An app drawing without vsync loses about a quarter of its frame rate
+- **A new limit.** The plan expected an app drawing without vsync to lose about a quarter of its frame rate; built and
+  measured, it loses nothing on an idle machine and about a sixth when every CPU is busy
   ([evidence](performance-evidence.md#a-wayland-proxy-in-python)).
 
 ## What it must understand of the protocol
@@ -100,12 +103,13 @@ The benchmark answers the performance question
 
 - In pure Python, a pass-through costs 2 to 3 % of one core for a client at the display's rate and adds 0.02 ms to a
   round trip.
-- It reaches its limit at about 37,000 messages a second.
+- It reached its limit at about 37,000 messages a second in that measurement (52,000 at 22 % of a core when repeated
+  on an idle machine).
 - The lookups per message that a filter adds are small next to the framing measured there.
 
 | Language | For | Against |
 |---|---|---|
-| **Python, standard library** (recommended) | No build, no compiler, no new supply chain. It ships in the same pure wheel and keeps "standard library only". It is memory-safe, so a parser bug is an exception, which closes the connection (fail closed). It can be run by the system interpreter as an embedded script, as `relay.py` and `linger.py` are | Speed: a quarter of the frame rate of an unthrottled client. Memory per connection is higher than in C |
+| **Python, standard library** (recommended) | No build, no compiler, no new supply chain. It ships in the same pure wheel and keeps "standard library only". It is memory-safe, so a parser bug is an exception, which closes the connection (fail closed). It can be run by the system interpreter as an embedded script, as `relay.py` and `linger.py` are | Speed: four times the CPU per gibibyte of C++; a sixth of the frame rate of an unthrottled client on a busy machine. Memory per connection is higher than in C |
 | Rust | Memory-safe parsing at native speed | A toolchain and a supply chain (vendored crates, or none); a binary per architecture. The binary would have to ship either as a platform wheel or as a pinned release asset installed like the pinned tools (`tools.py`). Either way, "standard library only" in the principles changes |
 | C | Small and fast. `xdg-dbus-proxy`, the closest model, is C | A parser of hostile bytes in a memory-unsafe language, maintained here. The jail contains a bug but does not prevent it |
 | C++ with pybind11 | Native speed | **Not a fit.** pybind11 binds C++ into the Python process, but the proxy is a separate jailed process that Python never calls. The bindings would add a build dependency and buy nothing. A native proxy would be a standalone program, which brings back the C and Rust rows |
