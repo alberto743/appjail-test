@@ -6,7 +6,10 @@
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from ..grants import PORTAL_DESCRIPTIONS, PORTAL_OPT_IN
 from ..manifest import AUDIO_MODES, DEFAULT_AUDIO_MODE, DEFAULT_DISPLAY_SIZE, DISPLAYS
+
+LIMIT_LABELS = (("memory_max", "memory limit (2G, 50%)"), ("cpu_quota", "CPU limit (200% = 2 CPUs)"), ("tasks_max", "process limit (512, 20%)"))
 from ..permargs import PERMISSION_FLAGS
 
 
@@ -175,6 +178,37 @@ class ListEditor(ttk.LabelFrame):
         return tuple(self.box.get(0, "end"))
 
 
+class PortalChecks(ttk.LabelFrame):
+    """One check box for each opt-in portal, with what it lets the app do beside it; values() are the checked names."""
+
+    def __init__(self, parent, title, selected=(), hint="", wrap=300, height=150):
+        super().__init__(parent, text=title, padding=6)
+        holder = ttk.Frame(self)
+        holder.pack(fill="both", expand=True)
+        canvas = tk.Canvas(holder, height=height, width=wrap + 120, highlightthickness=0)
+        scroll = ttk.Scrollbar(holder, command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        inner = ttk.Frame(canvas)
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        self.checks = {}
+        for row, name in enumerate(PORTAL_OPT_IN):
+            self.checks[name] = tk.BooleanVar(value=name in selected)
+            ttk.Checkbutton(inner, text=name, variable=self.checks[name]).grid(row=row, column=0, sticky="nw")
+            ttk.Label(inner, text=PORTAL_DESCRIPTIONS[name], foreground="gray40", wraplength=wrap,
+                      justify="left").grid(row=row, column=1, sticky="w", padx=(6, 0), pady=1)
+        scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        canvas.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        canvas.bind("<Button-4>", lambda _e: canvas.yview_scroll(-1, "units"))
+        canvas.bind("<Button-5>", lambda _e: canvas.yview_scroll(1, "units"))
+        if hint:
+            ttk.Label(self, text=hint, foreground="gray40").pack(anchor="w", pady=(4, 0))
+
+    def values(self):
+        return tuple(name for name in PORTAL_OPT_IN if self.checks[name].get())
+
+
 class ChoiceList(ttk.LabelFrame):
     """A fixed list of strings to select (extra: {"items": [...], "selected": [...], "hint": ...}); values() are the selected ones."""
 
@@ -264,13 +298,20 @@ def permissions_editor(parent, name, state):
     size = tk.StringVar(value=state.get("display_size", DEFAULT_DISPLAY_SIZE))
     ttk.Label(box, text="window size (xwayland-rootful)").pack(anchor="w", pady=(6, 0))
     ttk.Entry(box, textvariable=size, width=12).pack(anchor="w")
+    limit_vars = {}
+    for key, label in LIMIT_LABELS:
+        limit_vars[key] = tk.StringVar(value=state.get(key, ""))
+        ttk.Label(box, text=label).pack(anchor="w", pady=(6, 0))
+        ttk.Entry(box, textvariable=limit_vars[key], width=12).pack(anchor="w")
+    ttk.Label(box, text="limits: empty for none", foreground="gray40").pack(anchor="w")
     lists = ttk.Frame(frame)
     lists.grid(row=0, column=1, sticky="nsew")
     editors = {
         "dirs": ListEditor(lists, "Directories", state.get("dirs", ()), "PATH or PATH:rw", browse="dir", height=5),
         "dbus_filter": ListEditor(lists, "D-Bus names (talk)", state.get("dbus_filter", ())),
         "dbus_own": ListEditor(lists, "D-Bus names (own)", state.get("dbus_own", ())),
-        "portal_interfaces": ListEditor(lists, "Privileged portals", state.get("portal_interfaces", ()), "needs portals"),
+        "portal_interfaces": PortalChecks(lists, "Privileged portals", state.get("portal_interfaces", ()), "needs the portals permission"),
+        "schemes": ListEditor(lists, "URL schemes", state.get("schemes", ()), "gemini; links of these open the app"),
         "env": ListEditor(lists, "Environment", state.get("env", ()), "NAME=VALUE; plain text, no secrets"),
     }
     for i, ed in enumerate(editors.values()):
@@ -284,6 +325,7 @@ def permissions_editor(parent, name, state):
         new["audio_mode"] = audio_mode.get()
         new["display"] = display.get()
         new["display_size"] = size.get().strip()
+        new.update({k: v.get().strip() for k, v in limit_vars.items()})
         new.update({k: ed.values() for k, ed in editors.items()})
         result["value"] = new
         top.destroy()

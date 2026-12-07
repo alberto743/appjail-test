@@ -17,8 +17,9 @@ from . import (
     store,
     tools,
     updater,
+    valid,
 )
-from .cmd_desktop import forget
+from .cmd_desktop import forget, refresh_schemes
 from .console import Abort, human_size
 from .errors import RunError
 from .permargs import (
@@ -32,6 +33,7 @@ from .permargs import (
     permission_lines,
     portals_from_args,
     require_network_isolation,
+    schemes_from_args,
     warn_new_grants,
 )
 
@@ -82,16 +84,17 @@ def list_json(name, m):
     p = m.permissions
     perms = {k: getattr(p, k) for k in PERMISSION_FLAGS}
     perms.update(display=p.display, dirs=list(p.dirs), dbus=list(p.dbus_filter), dbus_own=list(p.dbus_own),
-                 portal_interfaces=list(p.portal_interfaces))
+                 portal_interfaces=list(p.portal_interfaces), schemes=list(p.schemes))
     if p.rootful:
         perms["display_size"] = p.display_size
+    perms.update({k: getattr(p, k) for k in manifest.LIMIT_KEYS if getattr(p, k)})
     pending = updater.load_pending(name)
     return {"name": name, "version": m.version, "source": m.source, "tier": m.evidence_tier, "channel": m.channel,
             "update_seen": pending["tag"] if pending else None, "permissions": perms,
             "env": dict(m.env)}
 
 
-def cmd_list(console, long=False, as_json=False):
+def cmd_list(console, long=False, as_json=False, table=False):
     names = updater.installed()
     if as_json:
         apps = []
@@ -113,14 +116,18 @@ def cmd_list(console, long=False, as_json=False):
             continue
         rows.append(list_row(name, m))
         details[name] = list_details(m)
-    if rows:
-        console.table(("NAME", "VERSION", "SOURCE", "TIER", "CHANNEL", "UPDATE"), rows, max_width=60)
-    if long:
-        for name, lines in details.items():
-            console.out()
-            console.out(name)
-            for line in lines:
-                console.item(line)
+    headers = ("NAME", "VERSION", "SOURCE", "TIER", "CHANNEL", "UPDATE")
+    if rows and not table:
+        console.stack(headers, rows, max_width=60, extra=details if long else None)
+    else:
+        if rows:
+            console.table(headers, rows, max_width=60)
+        if long:
+            for name, lines in details.items():
+                console.out()
+                console.out(name)
+                for line in lines:
+                    console.item(line)
     for app, path in desktop.dangling():
         console.note(f"menu entry of the missing app '{app}': {path} (`appjail desktop --prune` deletes it)")
 
@@ -209,6 +216,15 @@ def flag_changes(args):
         changes["display"] = args.display
     if args.display_size:
         changes["display_size"] = args.display_size
+    for key, check in (("memory_max", valid.memory_max), ("cpu_quota", valid.cpu_quota), ("tasks_max", valid.tasks_max)):
+        value = getattr(args, key)
+        if value == "infinity":
+            changes[key] = ""
+        elif value:
+            try:
+                changes[key] = check(value, "--" + key.replace("_", "-"))
+            except manifest.ManifestError as e:
+                raise Abort(str(e)) from e
     return changes
 
 
@@ -247,6 +263,9 @@ def bus_and_portal_changes(args, p, changes):
         changes["portal_interfaces"] = portal_names
     if portal_names and not changes.get("portals", p.portals):
         raise Abort("--add-portal needs portals to be allowed (--allow portals)")
+    schemes = without(schemes_from_args(args.add_scheme, p.schemes, "--add-scheme"), [s.lower() for s in args.rm_scheme], "not granted")
+    if schemes != p.schemes:
+        changes["schemes"] = schemes
 
 
 def cmd_perms(args, console):
@@ -281,3 +300,5 @@ def cmd_perms(args, console):
     manifest.dump(store.manifest_path(name), new)
     history.record(f"permissions {name}")
     console.out("Saved. The pinned release is unchanged.")
+    if new.permissions.schemes != p.schemes:
+        refresh_schemes(name, console)

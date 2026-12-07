@@ -89,6 +89,8 @@ def build_parser():
                      help="let the app own this session-bus name (MPRIS player, single-instance name); repeatable")
     add.add_argument("--portal", action="append", default=[], metavar="NAME",
                      help="also allow this privileged portal interface (needs --allow portals); repeatable")
+    add.add_argument("--scheme", action="append", default=[], metavar="SCHEME",
+                     help="offer the app as a handler of this URL scheme (needs --desktop to register it); repeatable")
     add.add_argument("--allow", action="append", default=[], choices=PERMISSION_FLAGS,
                      help="grant a permission (repeatable); everything is denied unless granted")
     add.add_argument("--audio-mode", choices=manifest.AUDIO_MODES, default=manifest.DEFAULT_AUDIO_MODE,
@@ -97,6 +99,10 @@ def build_parser():
                      help="wayland (default), xwayland or xwayland-rootful for X11-only apps, none for an app with no window")
     add.add_argument("--display-size", default=manifest.DEFAULT_DISPLAY_SIZE, metavar="WxH",
                      help="with --display xwayland-rootful: the size of its window (default %(default)s)")
+    add.add_argument("--memory-max", default="", metavar="SIZE",
+                     help="limit the app's memory (systemd syntax: 2G, 512M, 50%%); needs a systemd user session")
+    add.add_argument("--cpu-quota", default="", metavar="PERCENT", help="limit the app's CPU (200%% is two CPUs)")
+    add.add_argument("--tasks-max", default="", metavar="N", help="limit the app's processes and threads (512, or 20%%)")
     add.add_argument("--desktop", action="store_true", help="also create a menu entry that starts the app through appjail")
     add.add_argument("--mime", action="append", default=[], metavar="TYPE",
                      help="with --desktop: offer the app for this file type (must be declared by the app); repeatable")
@@ -142,6 +148,7 @@ def build_parser():
                          help="url apps: also follow redirects to private network addresses (the LAN, loopback); refused by default")
     lst = sub.add_parser("list", help="list installed apps")
     lst.add_argument("-l", "--long", action="store_true", help="also show what each app is granted")
+    lst.add_argument("--table", action="store_true", help="print one aligned table row per app instead of a bullet list")
     lst.add_argument("--json", action="store_true", help="print the apps, with their permissions, as JSON")
     dsk = sub.add_parser("desktop", help="create, refresh or remove the menu entry of an app")
     dsk.add_argument("app", nargs="?")
@@ -183,6 +190,9 @@ def build_parser():
     perms.add_argument("--audio-mode", choices=manifest.AUDIO_MODES)
     perms.add_argument("--display", choices=manifest.DISPLAYS)
     perms.add_argument("--display-size", metavar="WxH")
+    perms.add_argument("--memory-max", metavar="SIZE", help="a limit in systemd syntax (2G, 50%%), or infinity to remove it")
+    perms.add_argument("--cpu-quota", metavar="PERCENT", help="a limit (200%% is two CPUs), or infinity to remove it")
+    perms.add_argument("--tasks-max", metavar="N", help="a limit (512, or 20%%), or infinity to remove it")
     perms.add_argument("--add-dir", action="append", default=[], metavar="PATH[:ro|:rw]")
     perms.add_argument("--rm-dir", action="append", default=[], metavar="PATH")
     perms.add_argument("--add-dbus", action="append", default=[], metavar="NAME", help="allow talking to this session-bus name")
@@ -191,6 +201,8 @@ def build_parser():
     perms.add_argument("--rm-dbus-own", action="append", default=[], metavar="NAME")
     perms.add_argument("--add-portal", action="append", default=[], metavar="NAME", help="also allow this privileged portal interface")
     perms.add_argument("--rm-portal", action="append", default=[], metavar="NAME")
+    perms.add_argument("--add-scheme", action="append", default=[], metavar="SCHEME", help="offer the app as a handler of this URL scheme")
+    perms.add_argument("--rm-scheme", action="append", default=[], metavar="SCHEME")
     perms.add_argument("--set-env", action="append", default=[], metavar="NAME=VALUE", help="set an environment variable of the app (stored in the manifest in clear text)")
     perms.add_argument("--unset-env", action="append", default=[], metavar="NAME")
     perms.add_argument("--yes", action="store_true", help="do not ask for confirmation")
@@ -201,6 +213,9 @@ def build_parser():
     run.add_argument("--file", action="append", default=[], metavar="PATH[:ro|:rw]",
                      help="bind just this file for this run (read-only unless :rw) and pass its in-jail path to the app; "
                           "repeatable. To name a file that ends in :rw or :ro, add the mode yourself (x:rw:ro)")
+    run.add_argument("--raw", action="store_true",
+                     help="for this run only, give the app your terminal as it is (like the raw_terminal permission): "
+                          "its output is not cleaned of control sequences")
     return p
 
 
@@ -234,7 +249,7 @@ def _index(args, client, console, app_args):
 
 def _run(args, client, console, app_args):
     return runner.launch(args.name, app_args, say=console.out, warn=console.warn, extra_dirs=dirs_from_args(args.dir),
-                         extra_files=files_from_args(args.file))
+                         extra_files=files_from_args(args.file), raw=args.raw)
 
 
 # command -> handler(args, client, console, app_args); the return value, if any, is the exit status
@@ -243,7 +258,7 @@ COMMANDS = {
     "index": _index,
     "search": lambda args, client, console, app_args: cmd_search(args, console),
     "update": lambda args, client, console, app_args: cmd_update(args, client or github.Client(), console),
-    "list": lambda args, client, console, app_args: cmd_list(console, args.long, args.json),
+    "list": lambda args, client, console, app_args: cmd_list(console, args.long, args.json, args.table),
     "version": lambda args, client, console, app_args: console.out(f"appjail {version_string()}"),
     "desktop": lambda args, client, console, app_args: cmd_desktop(args, console),
     "open": lambda args, client, console, app_args: cmd_open(args, [*args.files, *app_args], console),

@@ -4,7 +4,8 @@
 
 Besides these two trees, appjail writes only the menu entries and icons you ask for (and refreshes the desktop's icon
 and menu caches), and short-lived files: sockets and identity files in the runtime directory while an app runs, and
-temporary files in `/tmp` (the seccomp filter of an app behind `pasta`, an icon being converted).
+temporary files in `/tmp` (the seccomp filter of a download or attestation jail behind `pasta`, an icon being
+converted).
 
 | Path | Holds |
 |---|---|
@@ -20,6 +21,7 @@ temporary files in `/tmp` (the seccomp filter of an app behind `pasta`, an icon 
 | `~/.local/share/appjail/index/NAME/` | per source: `current.json`, `previous.json` (for `index rollback`) and `state.json` (hash, revision, update time and, for appjail-db, the commit) |
 | `~/.local/share/appjail/staging/` | temporary directories, removed when the step ends |
 | `~/.local/share/appjail/locks/` | per app, `NAME.lock` (one change at a time) and `NAME.run` (held while the app runs); empty, kept after `remove` ([why](../decisions/isolation/app-lock.md)) |
+| `~/.local/share/appjail/run/` | per running app with `schemes`, `NAME.link`: the FIFO that `open` writes links to, made by a launch and removed when it ends ([why](../decisions/desktop/url-handlers.md)) |
 | `${XDG_DATA_HOME:-~/.local/share}/applications/appjail-NAME.desktop` | an app's menu entry |
 | `${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/*/apps/appjail-NAME.png` | its icon |
 | `$XDG_RUNTIME_DIR/appjail-*`, `$XDG_RUNTIME_DIR/.flatpak/INSTANCE` | sockets and portal identity files of running apps, removed when they end |
@@ -37,6 +39,8 @@ temporary files in `/tmp` (the seccomp filter of an app behind `pasta`, an icon 
 | `DBUS_SESSION_BUS_ADDRESS` | the session bus (only `unix:path=` addresses; otherwise `$XDG_RUNTIME_DIR/bus`) |
 | `XDG_DATA_HOME`, `XDG_CONFIG_HOME` | where menu entries and icons go, and where `mimeapps.list` is read |
 | `LANG` | passed to the app; `TZ` too when set |
+| `TERM` | passed to an app with `raw_terminal` (or `run --raw`) when it is a plain terminal name |
+| `AT_SPI_BUS_ADDRESS` | where the accessibility bus is, for an app with `accessibility` (otherwise asked of the session bus) |
 
 No other variable of yours reaches an app: the jail's environment is cleared and rebuilt from a fixed list.
 
@@ -50,5 +54,6 @@ No other variable of yours reaches an app: the jail's environment is cleared and
 | `TMPDIR`, `XDG_RUNTIME_DIR` | `/tmp`, the jail's runtime directory |
 | `APPDIR`, `APPIMAGE_EXTRACT_AND_RUN` | `/app`, `1` |
 | `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE` and toolkit hints (`GDK_BACKEND`, `QT_QPA_PLATFORM`, `MOZ_ENABLE_WAYLAND`, `ELECTRON_OZONE_PLATFORM_HINT`, `SDL_VIDEODRIVER`) | for a Wayland app; X11 values and `DISPLAY` for an Xwayland app; none with `display = none` |
-| `DBUS_SESSION_BUS_ADDRESS`, `PULSE_SERVER`, `GTK_USE_PORTAL` | only with the grants that need them |
-| the names in the manifest's `[env]` table | as set with `perms --set-env`; never one of the names above |
+| `DBUS_SESSION_BUS_ADDRESS`, `PULSE_SERVER`, `GTK_USE_PORTAL`, `AT_SPI_BUS_ADDRESS` | only with the grants that need them |
+| `TERM`, `TERMINFO_DIRS` | with `raw_terminal` or `run --raw`: your `TERM`, and the host's terminfo directories; the `[env]` table may set them instead |
+| the names in the manifest's `[env]` table | as set with `perms --set-env`; never one of the names above, except `TERM` and `TERMINFO_DIRS` |

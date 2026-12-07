@@ -10,6 +10,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -23,11 +24,14 @@ from . import (
     history,
     jail,
     landlock,
+    limits,
     manifest,
     portal,
+    relay,
     runtimejail,
     seccomp,
     store,
+    termfilter,
     wayland,
 )
 from .errors import RunError
@@ -158,18 +162,33 @@ def _wait_group(proc):
             os.killpg(proc.pid, signal.SIGKILL)
 
 
-def _run_app(argv, filter_fd=None, pipes=None, instance=None, grant_fds=()):
+def _run_app(argv, filter_fd=None, pipes=None, instance=None, grant_fds=(), terminal=None):
     """Start the jail, publish its init pid for the portal, then let the app run; return its exit status.
 
     filter_fd: the seccomp memfd bwrap inherits; None behind pasta, which closes inherited descriptors (the filter
     then reaches bwrap through a file, see jail.net_wrap). grant_fds: the granted paths bwrap binds; empty behind pasta.
+    terminal: a termfilter.Terminal that cleans the app's output when it goes to a terminal (None: the app keeps the streams).
     """
     env = {"PATH": "/usr/bin:/bin"}
     keep = (*grant_fds, *(() if filter_fd is None else (filter_fd,)))
+    io = terminal.popen_kwargs() if terminal else {}
+    try:
+        return _start_and_wait(argv, env, keep, pipes, instance, io, terminal)
+    finally:
+        if terminal:
+            terminal.finish()
+
+
+def _start_and_wait(argv, env, keep, pipes, instance, io, terminal):
     if instance is None:
-        return _wait_group(subprocess.Popen(argv, env=env, pass_fds=keep, start_new_session=True))
-    proc = subprocess.Popen(argv, env=env, start_new_session=True,
+        proc = subprocess.Popen(argv, env=env, pass_fds=keep, start_new_session=True, **io)
+        if terminal:
+            terminal.start(proc)
+        return _wait_group(proc)
+    proc = subprocess.Popen(argv, env=env, start_new_session=True, **io,
                             pass_fds=(*keep, *(pipes.fds[n] for n in ("status_w", "block_r") if n in pipes.fds)))
+    if terminal:
+        terminal.start(proc)
     try:
         pipes.close("status_w")
         pipes.close("block_r")
@@ -207,14 +226,14 @@ def _open_grants(stack, perms, extra_dirs, extra_files, extra_args, say):
 def _seccomp_filter(stack, perms, env, in_pasta):
     """The seccomp filter as (lifeline, memfd, file): a file behind pasta, which closes inherited descriptors."""
     if not in_pasta:
-        filter_fd = seccomp.open_fd(perms.userns)
+        filter_fd = seccomp.open_fd(perms.userns, perms.devel)
         stack.callback(os.close, filter_fd)
         return None, filter_fd, None
     life = stack.enter_context(jail.Lifeline(env.get("XDG_RUNTIME_DIR")))
     fd, filter_file = tempfile.mkstemp(prefix="appjail-seccomp-", dir=env.get("XDG_RUNTIME_DIR") or None)
     stack.callback(os.unlink, filter_file)
     with os.fdopen(fd, "wb") as f:
-        f.write(seccomp.program(perms.userns))
+        f.write(seccomp.program(perms.userns, perms.devel))
     return life, None, filter_file
 
 
@@ -231,6 +250,11 @@ def _portal_and_bus(stack, name, perms, env, proxy):
     if dbusproxy.needed(perms):
         bus = stack.enter_context(proxy(perms, env, identity=instance.info) if instance else proxy(perms, env))
     return instance, docs, bus
+
+
+def _accessibility_bus(stack, perms, env, a11y_proxy):
+    """The accessibility bus behind its own proxy for an app with `accessibility`, else None."""
+    return stack.enter_context(a11y_proxy(env)) if perms.accessibility else None
 
 
 def _status_pipes(stack, instance, env, in_pasta):
@@ -285,8 +309,11 @@ def _check_wayland_socket(name, perms, restricted_socket, offered, warn):
 
 def launch(name, extra_args=(), host_env=None, extract=appimage.extract, say=print, warn=None, runner=None,
            extra_dirs=(), extra_files=(), proxy=dbusproxy.Proxy, restricted=wayland.RestrictedSocket,
-           registry=wayland.interfaces):
-    """Start the app in its jail and return its exit status."""
+           registry=wayland.interfaces, raw=False, a11y_proxy=dbusproxy.A11yProxy):
+    """Start the app in its jail and return its exit status.
+
+    raw: this run gives the app your terminal as it is, as the `raw_terminal` permission does for every run.
+    """
     warn = _warner(say, warn)
     env = dict(os.environ if host_env is None else host_env)
     scoped = landlock.available()
@@ -296,6 +323,9 @@ def launch(name, extra_args=(), host_env=None, extract=appimage.extract, say=pri
             warn(f"the manifest of {name} was changed outside appjail since its last recorded change "
                  f"(see `appjail history {name}` and the config directory's git log)")
         perms, opened, extra_args = _open_grants(stack, m.permissions, extra_dirs, extra_files, extra_args, say)
+        if raw:
+            perms = replace(perms, raw_terminal=True)  # for this run: the app also gets TERM, as with the permission
+        limits.check(perms, env, name=name)
         if perms.network_host and not scoped:
             raise RunError(landlock.NEEDED_FOR_NETWORK_HOST)
         wl_sock = stack.enter_context(restricted(env, app_id=name)) if perms.windowed else None
@@ -305,13 +335,16 @@ def launch(name, extra_args=(), host_env=None, extract=appimage.extract, say=pri
         audio, audio_backend = _private_audio(stack, name, perms, env, warn)
         life, filter_fd, filter_file = _seccomp_filter(stack, perms, env, in_pasta)
         instance, docs, bus = _portal_and_bus(stack, name, perms, env, proxy)
+        a11y_socket = _accessibility_bus(stack, perms, env, a11y_proxy)
+        link_fifo = stack.enter_context(relay.serving(name)) if perms.schemes else None
         pipes = _status_pipes(stack, instance, env, in_pasta)
         args = runtimejail.runtime_args(
             root=root, home=home, etc_dir=etc, perms=perms, uid=os.getuid(), host_env=env,
             command=[f"{runtimejail.APP_DIR}/AppRun", *extra_args], dbus_socket=bus,
             wayland_socket=wl_sock, audio_sockets=audio and (audio.pipewire_socket, audio.pulse_socket),
             host_audio=audio_backend == audiomode.PULSE, seccomp_fd=PASTA_SECCOMP_FD if in_pasta else filter_fd, portal_docs=docs, status_fd=pipes and (PASTA_STATUS_FD if in_pasta else pipes["status_w"]),
-            block_fd=pipes and (PASTA_BLOCK_FD if in_pasta else pipes["block_r"]), binds=opened.args(in_pasta), user_env=m.env)
+            block_fd=pipes and (PASTA_BLOCK_FD if in_pasta else pipes["block_r"]), binds=opened.args(in_pasta), user_env=m.env,
+            link_fifo=link_fifo, a11y_socket=a11y_socket)
         argv = [jail.find_bwrap(), *args]
         if in_pasta:
             argv = jail.net_wrap(opened.reopened(argv), required=True, lifeline=life.path, fd_files={
@@ -319,6 +352,12 @@ def launch(name, extra_args=(), host_env=None, extract=appimage.extract, say=pri
                 **({PASTA_STATUS_FD: (">", pipes.paths["status"]), PASTA_BLOCK_FD: ("<", pipes.paths["block"])} if pipes else {})})
         if scoped and not in_pasta:  # pasta's private namespace already isolates abstract sockets, and pasta does not
             argv = landlock.wrap(argv)  # start its command under the no_new_privs that Landlock needs
+        if limits.active(perms):
+            argv = limits.wrap(argv, perms, name, env)
         if runner:
             return runner(argv)
-        return _run_app(argv, filter_fd, pipes, instance, () if in_pasta else opened.fds)
+        terminal = termfilter.plan(perms.raw_terminal, sys.stdin, sys.stdout, sys.stderr)
+        status = _run_app(argv, filter_fd, pipes, instance, () if in_pasta else opened.fds, terminal)
+        if terminal and terminal.saw_escape:
+            say(termfilter.HINT.replace("NAME", name))
+        return status

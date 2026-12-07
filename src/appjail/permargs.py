@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import grants, jail, landlock, manifest
 from .console import ARROW, Abort
-from .valid import display_size
+from .valid import cpu_quota, display_size, memory_max, tasks_max
 
 PERMISSION_FLAGS = manifest.BOOL_PERMS
 
@@ -67,6 +67,27 @@ def portals_from_args(names, current=()):
     return dbus_from_args(names, current, grants.check_portal_interface, "--portal")
 
 
+def schemes_from_args(names, current=(), flag="--scheme"):
+    """Validated URL schemes (given in any case, stored in lower case) merged into the current list (order kept)."""
+    out = list(current)
+    for name in names:
+        try:
+            grants.check_scheme(name.lower())
+        except manifest.ManifestError as e:
+            raise Abort(f"{flag} {name}: {e}") from e
+        if name.lower() not in out:
+            out.append(name.lower())
+    if len(out) > grants.MAX_SCHEMES:
+        raise Abort(f"{flag}: at most {grants.MAX_SCHEMES} schemes")
+    return tuple(out)
+
+
+def warn_new_schemes(console, names):
+    for n in names:
+        console.warn(f"{n}: a {n}: link opened anywhere on your desktop will start this app with that link, "
+                     "and the app keeps a relay running inside its jail to receive links while it runs")
+
+
 def warn_privileged_portals(console, names):
     for n in names:
         console.warn(f"the {n} portal is privileged: it can act outside the jail (the desktop asks you each time, "
@@ -90,7 +111,17 @@ RISKY_GRANTS = (("network", "network access (outbound only, off the host's loopb
                 ("userns", "nested user namespaces (weakens the kernel-level isolation: needed by Electron/Chromium sandboxes)"),
                 ("full_wayland", ("running on a compositor whose Wayland socket for the app still lists privileged interfaces "
                                   "(the app may then capture the screen, inject input, read the clipboard without focus or control "
-                                  "other windows, depending on the compositor); a socket that lists none is unaffected")))
+                                  "other windows, depending on the compositor); a socket that lists none is unaffected")),
+                ("raw_terminal", ("your terminal as it is: what the app prints is not cleaned, so it can set your clipboard or "
+                                  "window title, rewrite the screen and make the terminal type replies into your input, and it "
+                                  "can read what you type in that terminal")),
+                ("accessibility", ("the accessibility bus: the app's window (its controls, names and text) becomes readable by "
+                                   "assistive tools such as screen readers, magnifiers and on-screen keyboards; the app can tell "
+                                   "that one is running and can send fake key events to it. It cannot read your keys, see "
+                                   "other applications or type into their windows")),
+                ("devel", ("tracing and debugging: the app can trace its own processes (ptrace) and run them at fixed "
+                           "addresses; it cannot reach processes outside its jail, and the filter still applies to what "
+                           "it traces")))
 
 
 def warn_new_grants(console, old, new):
@@ -105,6 +136,7 @@ def warn_new_grants(console, old, new):
     warn_sensitive_dbus(console, [n for n in new.dbus_filter if n not in old.dbus_filter])
     warn_owned_dbus(console, [n for n in new.dbus_own if n not in old.dbus_own])
     warn_privileged_portals(console, [n for n in new.portal_interfaces if n not in old.portal_interfaces])
+    warn_new_schemes(console, [n for n in new.schemes if n not in old.schemes])
 
 
 def require_network_isolation(perms):
@@ -123,18 +155,24 @@ def permissions_from_args(args):
         raise Abort("--portal needs --allow portals")
     try:
         display_size(args.display_size, "--display-size")
+        for value, check, flag in ((args.memory_max, memory_max, "--memory-max"), (args.cpu_quota, cpu_quota, "--cpu-quota"),
+                                   (args.tasks_max, tasks_max, "--tasks-max")):
+            if value:
+                check(value, flag)
     except manifest.ManifestError as e:
         raise Abort(str(e)) from e
     return manifest.Permissions(
-        portal_interfaces=portals_from_args(args.portal),
+        portal_interfaces=portals_from_args(args.portal), schemes=schemes_from_args(args.scheme),
         dirs=dirs_from_args(args.dir), dbus_filter=dbus_from_args(args.dbus),
         dbus_own=dbus_from_args(args.dbus_own, check=grants.check_dbus_own, flag="--dbus-own"),
         network="network" in allowed or "network_host" in allowed, network_host="network_host" in allowed,
         portals="portals" in allowed, userns="userns" in allowed, linger="linger" in allowed,
-        full_wayland="full_wayland" in allowed,
+        full_wayland="full_wayland" in allowed, raw_terminal="raw_terminal" in allowed, devel="devel" in allowed,
+        accessibility="accessibility" in allowed,
         audio="audio" in allowed or "mic" in allowed, mic="mic" in allowed, audio_mode=args.audio_mode,
         gpu="gpu" in allowed, camera="camera" in allowed,
         display=args.display, display_size=args.display_size,
+        memory_max=args.memory_max, cpu_quota=args.cpu_quota, tasks_max=args.tasks_max,
     )
 
 
@@ -149,7 +187,11 @@ def permission_lines(p):
     lines = [("grants", ", ".join(k for k in PERMISSION_FLAGS if getattr(p, k)) or "none"), ("display", display)]
     if p.audio:
         lines.append(("audio-mode", p.audio_mode))
-    for label, values in (("dirs", p.dirs), ("dbus", p.dbus_filter), ("dbus-own", p.dbus_own), ("portals", p.portal_interfaces)):
+    for label, value in (("memory-max", p.memory_max), ("cpu-quota", p.cpu_quota), ("tasks-max", p.tasks_max)):
+        if value:
+            lines.append((label, value))
+    for label, values in (("dirs", p.dirs), ("dbus", p.dbus_filter), ("dbus-own", p.dbus_own), ("portals", p.portal_interfaces),
+                          ("schemes", p.schemes)):
         if values:
             lines.append((label, ", ".join(values)))
     return lines
@@ -161,11 +203,12 @@ def permission_changes(old, new):
     for k in PERMISSION_FLAGS:
         if getattr(old, k) != getattr(new, k):
             lines.append((k, f"{'yes' if getattr(old, k) else 'no'} {ARROW} {'yes' if getattr(new, k) else 'no'}"))
-    for k in ("audio_mode", "display", "display_size"):
+    for k in ("audio_mode", "display", "display_size", *manifest.LIMIT_KEYS):
         if getattr(old, k) != getattr(new, k):
-            lines.append((k.replace("_", "-"), f"{getattr(old, k)} {ARROW} {getattr(new, k)}"))
+            lines.append((k.replace("_", "-"), f"{getattr(old, k) or 'none'} {ARROW} {getattr(new, k) or 'none'}"))
     for label, a, b in (("dirs", old.dirs, new.dirs), ("dbus", old.dbus_filter, new.dbus_filter),
-                        ("dbus-own", old.dbus_own, new.dbus_own), ("portals", old.portal_interfaces, new.portal_interfaces)):
+                        ("dbus-own", old.dbus_own, new.dbus_own), ("portals", old.portal_interfaces, new.portal_interfaces),
+                        ("schemes", old.schemes, new.schemes)):
         lines += [(label, f"+ {x}") for x in b if x not in a] + [(label, f"- {x}") for x in a if x not in b]
     return lines
 

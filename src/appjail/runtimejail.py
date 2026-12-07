@@ -6,12 +6,13 @@
 import fcntl
 import os
 import pwd
+import re
 import stat
 import struct
 from pathlib import Path
 from typing import NamedTuple
 
-from . import dbusproxy, grants, linger, manifest, reopen, store, wayland
+from . import dbusproxy, grants, linger, manifest, relay, reopen, store, wayland
 from .errors import RunError
 from .jail import etc_args, system_args
 
@@ -221,12 +222,31 @@ def _app_env(host_env, rt, xwayland, windowed=True):
     return env
 
 
-def _bus_and_portal_args(perms, rt, host_rt, dbus_socket, portal_docs, env):
+TERM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+TERMINFO_DIRS = ("/usr/share/terminfo", "/usr/lib/terminfo")  # the jail sees the host's /usr (its /etc is its own)
+
+
+def _terminal_env(host_env, exists=os.path.isdir):
+    """TERM from the host (when it looks like a terminal name) and the terminfo directories of the host's /usr, which
+    an app that bundles its own curses does not always find; for an app that has your terminal as it is."""
+    env = {}
+    if TERM_RE.fullmatch(host_env.get("TERM", "")):
+        env["TERM"] = host_env["TERM"]
+    dirs = [d for d in TERMINFO_DIRS if exists(d)]
+    if dirs:
+        env["TERMINFO_DIRS"] = ":".join(dirs)
+    return env
+
+
+def _bus_and_portal_args(perms, rt, host_rt, dbus_socket, portal_docs, env, a11y_socket=None):
     """The filtered bus socket and the document portal's directory; adds their variables to `env`."""
     args = []
     if dbus_socket:
         args += ["--ro-bind", str(dbus_socket), f"{rt}/bus"]
         env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={rt}/bus"
+    if a11y_socket:  # the accessibility bus behind its own proxy, found through this variable, not through the session bus
+        args += ["--ro-bind", str(a11y_socket), f"{rt}/at-spi-bus"]
+        env["AT_SPI_BUS_ADDRESS"] = f"unix:path={rt}/at-spi-bus"
     if perms.portals:
         args += ["--bind", str(portal_docs), f"{rt}/doc"]
         if host_rt and Path(host_rt) != Path(rt):  # the portal hands out paths under the host's runtime dir
@@ -347,12 +367,15 @@ def _base_filesystem_args(etc_dir, rt, perms):
 
 
 def runtime_args(*, root, home, etc_dir, perms, uid, host_env, command, dbus_socket=None, wayland_socket=None, seccomp_fd=None,
-                 portal_docs=None, status_fd=None, block_fd=None, binds=(), audio_sockets=None, host_audio=True, user_env=()):
+                 portal_docs=None, status_fd=None, block_fd=None, binds=(), audio_sockets=None, host_audio=True, user_env=(),
+                 link_fifo=None, a11y_socket=None):
     """Complete bwrap argv (after the bwrap binary) for running an extracted AppImage.
 
     binds: the directory and file grants, from Grants.args.
     audio_sockets: (pipewire, pulse) sockets of the app's private audio graph; without them `audio` is the host's Pulse
     socket, or nothing when host_audio is false (the private graph could not start and the app has no `mic`).
+    link_fifo: the host FIFO of the link relay (relay.py); the app then runs under the relay, which reads the FIFO bound in.
+    a11y_socket: the accessibility bus behind its proxy (dbusproxy.A11yProxy); required by the `accessibility` permission.
     Nothing is read from the process environment, only from host_env; the host's files decide what can be bound (which
     system directories, GPU nodes and helper binaries exist). Anything the manifest asks for but appjail cannot enforce
     yet is refused instead of ignored.
@@ -360,10 +383,14 @@ def runtime_args(*, root, home, etc_dir, perms, uid, host_env, command, dbus_soc
     xwayland = perms.xwayland
     if perms.linger:
         command = linger.wrap(command)
+    if link_fifo:
+        command = relay.wrap(command, perms.schemes)
     if xwayland:
         command = xwayland_command(command, perms.rootful, perms.display_size)
     if dbusproxy.needed(perms) and not dbus_socket:
         raise RunError("dbus_filter, dbus_own and portals need the filtered bus socket from appjail.dbusproxy")
+    if perms.accessibility and not a11y_socket:
+        raise RunError("accessibility needs the accessibility bus socket from appjail.dbusproxy")
     if perms.portals and not portal_docs:
         raise RunError("portals need the document portal's directory for this app (appjail.portal.doc_dir)")
 
@@ -375,7 +402,7 @@ def runtime_args(*, root, home, etc_dir, perms, uid, host_env, command, dbus_soc
         args += _wayland_args(host_env, wayland_socket, rt)
 
     env = _app_env(host_env, rt, xwayland, perms.windowed)
-    args += _bus_and_portal_args(perms, rt, host_rt, dbus_socket, portal_docs, env)
+    args += _bus_and_portal_args(perms, rt, host_rt, dbus_socket, portal_docs, env, a11y_socket)
     if perms.audio:
         args += _audio_args(host_rt, rt, env, audio_sockets, host_audio)
     if perms.gpu:
@@ -383,11 +410,16 @@ def runtime_args(*, root, home, etc_dir, perms, uid, host_env, command, dbus_soc
     if perms.camera:
         args += _camera_args(sysfs=not perms.gpu)
     args += binds
+    if link_fifo:
+        args += ["--bind", str(link_fifo), relay.JAIL_FIFO]
     for k, v in user_env:
         grants.check_env(k, v)
         if k in env:
             raise RunError(f"env {k} is set by appjail and cannot be overridden")
         env[k] = v
+    if perms.raw_terminal:  # what the app's own [env] says wins
+        for k, v in _terminal_env(host_env).items():
+            env.setdefault(k, v)
     for k, v in env.items():
         args += ["--setenv", k, v]
     if status_fd is not None:

@@ -25,14 +25,18 @@ appjail add --url URL [options]
 | `--name NAME` | the app's local name (default: from the repository or the file) |
 | `--prerelease` | allow pre-releases (the app then follows the `prerelease` channel) |
 | `--tag TAG` | install this release instead of the latest; the app is then pinned |
-| `--allow PERMISSION` | grant `network`, `network_host`, `audio`, `mic`, `gpu`, `camera`, `portals`, `userns`, `linger` or `full_wayland`; repeatable |
+| `--allow PERMISSION` | grant `network`, `network_host`, `audio`, `mic`, `gpu`, `camera`, `portals`, `userns`, `linger`, `full_wayland`, `raw_terminal`, `devel` or `accessibility`; repeatable |
 | `--dir PATH[:ro\|:rw]` | let the app see this directory, read-only unless `:rw`; repeatable |
 | `--dbus NAME` | let the app talk to this session-bus name through the filtering proxy; repeatable |
 | `--dbus-own NAME` | let the app own this session-bus name; repeatable |
 | `--portal NAME` | also allow this privileged portal interface (needs `--allow portals`); repeatable |
+| `--scheme SCHEME` | offer the app as a handler of this URL scheme (stored in lower case, never `file`); repeatable. The menu entry made by `--desktop` or `desktop` registers it |
 | `--audio-mode pipewire\|pulse` | with `--allow audio`: the private graph (default) or the host's Pulse socket |
 | `--display none\|wayland\|xwayland\|xwayland-rootful` | the display mode (default `wayland`) |
 | `--display-size WxH` | with `--display xwayland-rootful`: the size of its window (default 1280x800) |
+| `--memory-max SIZE` | limit the app's memory, in systemd's syntax (`2G`, `512M`, `50%`) |
+| `--cpu-quota PERCENT` | limit the app's CPU (`200%` is two CPUs) |
+| `--tasks-max N` | limit the app's processes and threads (`512`, `20%`) |
 | `--desktop` | also create a menu entry |
 | `--mime TYPE` | with `--desktop`: offer the app for this file type; repeatable |
 | `--mime-all` | with `--desktop`: offer every file type the app declares, minus refused ones |
@@ -57,24 +61,29 @@ close it first. Document-portal grants are kept (`appjail portals APP` lists and
 
 ### `run`
 
-`appjail run APP [--dir PATH[:ro|:rw]]... [--file PATH[:ro|:rw]]... [-- ARGS]`
+`appjail run APP [--dir PATH[:ro|:rw]]... [--file PATH[:ro|:rw]]... [--raw] [-- ARGS]`
 
 | Option | Effect |
 |---|---|
 | `--dir PATH[:ro\|:rw]` | grant this directory for this run only; repeatable |
 | `--file PATH[:ro\|:rw]` | bind only this file for this run, read-only unless `:rw`, and pass its path in the jail to the app; repeatable. For a file whose name ends in `:rw` or `:ro`, write the mode yourself (`x:rw:ro`) |
+| `--raw` | for this run only, give the app your terminal as it is, as the `raw_terminal` permission does for every run: without it, when the app's output goes to a terminal, the app gets no input and its output is cleaned of control sequences |
 
 ### `open`
 
-`appjail open APP [--rw] -- FILE...`: open files with an app, each bound alone into its jail, read-only unless `--rw`.
-This is what a menu entry with file types runs. No file means a plain start.
+`appjail open APP [--rw] -- FILE_OR_LINK...`: open files and links with an app. Each file (a path or a `file:` URL) is
+bound alone into the jail, read-only unless `--rw`. A link must be of a scheme granted with `--scheme`, after the checks
+of [Links reach a running app through a relay](../decisions/desktop/url-handlers.md); any other scheme is refused. A new
+jail gets the links as arguments; when only links are named and the app is already running, they go to its relay
+instead. This is what a menu entry with file types or schemes runs. Nothing named means a plain start.
 
 ## Inspecting and changing
 
 ### `list`
 
-`appjail list [-l|--long] [--json]`: the installed apps with version, source, evidence tier, channel and any update
-seen. `-l` adds what each app is granted; `--json` prints one JSON document, permissions included.
+`appjail list [-l|--long] [--table] [--json]`: the installed apps with version, source, evidence tier, channel and any
+update seen, each app as its name and one bullet per field. `-l` adds what each app is granted; `--table` prints one
+aligned row per app instead; `--json` prints one JSON document, permissions included.
 
 ### `perms`
 
@@ -86,10 +95,12 @@ after and ask before saving.
 | `--allow PERMISSION`, `--deny PERMISSION` | grant or take back a switch (the same names as `add --allow`) |
 | `--audio-mode pipewire\|pulse` | how `audio` and `mic` are provided |
 | `--display MODE`, `--display-size WxH` | the display mode and the rootful window size |
+| `--memory-max SIZE`, `--cpu-quota PERCENT`, `--tasks-max N` | the limits of the app; the value `infinity` removes one |
 | `--add-dir PATH[:ro\|:rw]`, `--rm-dir PATH` | a directory |
 | `--add-dbus NAME`, `--rm-dbus NAME` | a session-bus name to talk to |
 | `--add-dbus-own NAME`, `--rm-dbus-own NAME` | a session-bus name to own |
 | `--add-portal NAME`, `--rm-portal NAME` | an opt-in portal interface |
+| `--add-scheme SCHEME`, `--rm-scheme SCHEME` | a URL scheme the app is offered as a handler of |
 | `--set-env NAME=VALUE`, `--unset-env NAME` | an environment variable of the app, from the manifest's `[env]` |
 | `--yes` | do not ask |
 
@@ -125,14 +136,15 @@ installed while the app runs: that app is reported as failed, and a candidate in
 
 ### `desktop`
 
-`appjail desktop [APP] [options]`: create or refresh an app's menu entry, or manage the entries.
+`appjail desktop [APP] [options]`: create or refresh an app's menu entry, or manage the entries. The entry also
+registers the granted `schemes` that the app's own entry declares.
 
 | Option | Effect |
 |---|---|
 | `--mime TYPE` | offer the app for this file type; repeatable |
 | `--mime-all` | offer every file type the app declares, minus refused ones |
 | `--rw` | files opened from the menu are writable (default: read-only) |
-| `--show` | show the file types registered, offered by the app and refused; writes nothing |
+| `--show` | show the file types registered, offered by the app and refused, and the link schemes; writes nothing |
 | `--remove` | delete the app's menu entry and icons |
 | `--prune` | delete the entries of apps that no longer exist |
 | `--yes` | do not ask (registers no file types unless `--mime` or `--mime-all`) |
@@ -173,4 +185,5 @@ installed while the app runs: that app is reported as failed, and a candidate in
 ## Exit status
 
 0 on success, 1 on an error, a refusal or a cancelled confirmation (and for `update`, when any app was blocked, failed
-or not checked), 2 for a usage error, 130 after Ctrl-C.
+or not checked), 2 for a usage error, 130 after Ctrl-C. Once an app has started, `run` and `open` return the app's own
+status.

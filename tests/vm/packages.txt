@@ -40,6 +40,7 @@ librsvg2-bin          # rsvg-convert: SVG menu icons are rendered to PNG inside 
 libgtk-3-bin         # gtk-update-icon-cache: run on the user icon theme after an entry is written (tests/test_desktop.py uses a fake)
 dosfstools           # mkfs.vfat: a FAT image mounted under /run/media like a USB drive (tests/test_runner_jail.py)
 desktop-file-utils    # desktop-file-validate and update-desktop-database for the generated menu entries
+xdg-utils             # xdg-mime and xdg-open: the desktop's own choice of default handler for a link scheme (docs/develop/url-handler-evidence.md)
 libglib2.0-bin        # gio: tests/test_e2e.py opens a file through the generated menu entry with `gio launch` / `gio open`
 pipewire              # tests/test_audio.py: a private PipeWire, to check that the `audio` permission never exposes its socket
 pipewire-bin          # pw-dump: what a client can see, from the host and from the jail (tests/test_audio.py), and appjail's own check of the private graph (audiojail.py)
@@ -52,3 +53,10 @@ gstreamer1.0-plugins-base # videoconvert
 gstreamer1.0-pipewire # pipewiresrc: reads a frame from the fd of the Camera portal (tests/test_camera_portal.py)
 wireplumber           # the session manager of the private audio graph (audiojail.py, tests/test_private_audio.py) and of the test camera portal
 pulseaudio-utils      # pactl, parec and paplay: the Pulse clients of tests/test_private_audio.py
+strace                # a real tracer for the devel grant's tests (tests/test_devel.py)
+gdb                   # a real debugger for the devel grant's tests
+linux-perf            # perf, a real profiler for the devel grant's tests (the `perf` package on Fedora)
+libnss3               # NSS and NSPR: libraries every Electron app links against; the probe of the URL-handler measurements (docs/develop/url-handler-evidence.md) cannot start without them
+gir1.2-gtk-3.0        # a real GTK 3 toolkit client (python3-gi): its AT-SPI bridge is what docs/develop/a11y-evidence.md measures through the proxy
+gir1.2-atspi-2.0      # the assistive-technology side (libatspi): the stand-in for a screen reader in docs/develop/a11y-evidence.md
+python3-pyqt6         # a real Qt 6 toolkit client: its accessibility bridge asks the same org.a11y.Bus question (docs/develop/a11y-evidence.md)

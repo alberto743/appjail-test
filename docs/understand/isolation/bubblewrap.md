@@ -34,7 +34,7 @@ appjail builds each jail as a list of `bwrap` options. The ones that matter, and
 | `--share-net` | keep the network namespace bwrap was started in | only with `network` (inside `pasta`'s private namespace) or `network_host` |
 | `--unshare-user --disable-userns` | no further user namespaces inside the jail | refuses nested namespaces, unless the app has `userns` |
 | `--cap-drop ALL` | no capabilities, even inside the jail's own namespaces | the app holds no privilege at all |
-| `--clearenv` | start with an empty environment | no variable of yours reaches the app: no tokens, no `SSH_AUTH_SOCK`, no session addresses. appjail then sets a short fixed list (home, path, language, time zone, display variables), plus the app's own `[env]` table |
+| `--clearenv` | start with an empty environment | no variable of yours reaches the app: no tokens, no `SSH_AUTH_SOCK`, no session addresses. appjail then sets a short fixed list (home, path, language, time zone, display variables, and your `TERM` for an app with `raw_terminal`), plus the app's own `[env]` table |
 | `--die-with-parent` | the jail is killed when appjail exits | no jail outlives the command that started it ([process lifetime](lifetime.md)) |
 | `--new-session` | the app runs in a new terminal session | a program that shares your terminal's session can push characters into its input with the `TIOCSTI` request, typing commands into your shell after it exits |
 | `--ro-bind`, `--symlink` | the system directories (`/usr`, `/bin`, `/lib`, ...) read-only | programs and libraries of the host are usable but not changeable ([the filesystem view](filesystem.md)) |
@@ -69,10 +69,12 @@ and refuses an older or unreadable one with a message that names the needed vers
 
 - bubblewrap trusts its caller: it enforces whatever options it is given. The security of a jail is the security of
   appjail's options, which is why they are built in one place and tested.
-- It cannot apply Landlock, and it has no notion of resource limits (memory, processes); an app can still exhaust
+- It cannot apply Landlock, and it has no notion of resource limits (memory, processes); appjail adds them through a
+  systemd scope when an app has a limit ([resource limits](resource-limits.md)), and without one an app can exhaust
   memory or CPU.
-- The app shares the terminal it was started from (standard input, output and error): it can read what you type there
-  while it runs, and write control sequences to it ([untrusted text](../acquisition/untrusted-text.md#limits)).
+- With `raw_terminal`, the app shares the terminal it was started from (standard input, output and error): it can read
+  what you type there while it runs, and write control sequences to it. Without it, appjail gives the app no input and
+  cleans its output ([untrusted text](../acquisition/untrusted-text.md#limits)).
 - The system directories are bound read-only, not hidden: the app can read the programs and libraries installed on
   your system, and their configuration under `/usr`.
 

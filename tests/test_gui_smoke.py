@@ -12,6 +12,7 @@ import pytest
 
 tk = pytest.importorskip("tkinter")
 
+from appjail import grants
 from appjail.gui import app, dialogs
 from appjail.gui.console import Request
 
@@ -77,6 +78,83 @@ def test_add_form_builds_the_expected_command(window, monkeypatch):
     window.editors["dirs"].add()
     window._add()
     assert seen == [["add", "o/App", "--dir", "~/x:rw", "--allow", "network"]]
+
+
+def test_add_form_passes_the_limits(window, monkeypatch):
+    seen = []
+    monkeypatch.setattr(window, "run", lambda command, label=None: seen.append(command))
+    window.source.set("o/App")
+    window.limits["memory_max"].set("2G")
+    window.limits["cpu_quota"].set(" 200% ")
+    window._add()
+    assert seen == [["add", "o/App", "--memory-max", "2G", "--cpu-quota", "200%"]]
+
+
+def test_the_private_redirect_choice_is_for_urls_only_and_a_search_hit_never_carries_it(window, monkeypatch):
+    seen = []
+    monkeypatch.setattr(window, "run", lambda command, label=None: seen.append(command))
+    window.kind.set("url")
+    window.source.set("https://x.example/a.AppImage")
+    window.private_redirects.set(True)
+    assert str(window.private_check.cget("state")) == "normal"
+    window._add()
+    assert seen[-1] == ["add", "--url", "https://x.example/a.AppImage", "--allow-private-redirects"]
+    window.kind.set("github")
+    assert str(window.private_check.cget("state")) == "disabled"
+    window.source.set("o/App")
+    window._add()
+    assert "--allow-private-redirects" not in seen[-1]
+    window.kind.set("url")
+    window.hits = [type("Hit", (), {"source": "github:o/r", "name": "r", "description": "", "note": "", "catalog": "c"})()]
+    window.hit_tree.insert("", "end", iid="0", values=("r", "", "github:o/r", "c"))
+    window.hit_tree.selection_set("0")
+    window._use_hit()
+    assert window.private_redirects.get() is False
+
+
+def test_open_file_asks_whether_the_app_may_change_it(window, monkeypatch):
+    launched = []
+    monkeypatch.setattr(window, "launch", launched.append)
+    monkeypatch.setattr(app.filedialog, "askopenfilename", lambda **kw: "/data/-notes.txt")
+    for rw in (False, True):
+        monkeypatch.setattr(app.dialogs, "options_dialog", lambda *a, _rw=rw, **kw: {"rw": _rw})
+        window._open_file("app")
+    assert launched == [["open", "app", "--", "/data/-notes.txt"], ["open", "app", "--rw", "--", "/data/-notes.txt"]]
+    monkeypatch.setattr(app.dialogs, "options_dialog", lambda *a, **kw: None)  # cancelled: nothing starts
+    window._open_file("app")
+    assert len(launched) == 2
+
+
+def test_the_update_dialog_and_the_catalog_buttons_send_the_new_options(window, monkeypatch):
+    seen = []
+    monkeypatch.setattr(window, "run", lambda command, label=None: seen.append(command))
+    monkeypatch.setattr(app.dialogs, "options_dialog", lambda *a, **kw: {
+        "prerelease": False, "channel": app.KEEP, "quarantine": "", "file": "", "sha256": "", "verify": False,
+        "pattern": "*.AppImage", "private": True})
+    window._update_options("app")
+    assert seen[-1] == ["update", "app", "--pattern", "*.AppImage", "--allow-private-redirects"]
+    window.source_name.set("db")
+    window.index_commit.set("b" * 40)
+    window.index_private.set(True)
+    window._index("update")
+    assert seen[-1] == ["index", "update", "db", "--commit", "b" * 40, "--allow-private-redirects"]
+    monkeypatch.setattr(app.simpledialog, "askstring", lambda *a, **kw: "https://x.example/c.json")
+    window._index_add("--url")
+    assert seen[-1] == ["index", "add", "db", "--url", "https://x.example/c.json", "--allow-private-redirects"]
+
+
+def test_add_form_offers_a_check_box_for_each_opt_in_portal(window, monkeypatch):
+    seen = []
+    monkeypatch.setattr(window, "run", lambda command, label=None: seen.append(command))
+    checks = window.editors["portals"].checks
+    assert list(checks) == list(grants.PORTAL_OPT_IN) and not any(v.get() for v in checks.values())
+    window.source.set("o/App")
+    window.flag["portals"].set(True)
+    checks["OpenURI"].set(True)
+    checks["Camera"].set(True)
+    window._add()
+    assert seen == [["add", "o/App", "--portal", "OpenURI", "--portal", "Camera", "--allow", "portals"]]
+    assert "--yes" not in seen[0]
 
 
 def test_confirm_dialog_answer_and_default(window):
@@ -186,6 +264,13 @@ def test_table_rows_are_tall_enough_for_the_font(display, h):
         root.destroy()
 
 
+def _ancestors(widget):
+    while widget is not None:
+        widget = getattr(widget, "master", None)
+        if widget is not None:
+            yield widget
+
+
 def test_every_button_is_visible_at_the_starting_size(window):
     """The window starts at the size its layout asks for: nothing needs enlarging to be reached."""
     root = window.root
@@ -198,7 +283,10 @@ def test_every_button_is_visible_at_the_starting_size(window):
         while stack:
             widget = stack.pop()
             stack.extend(widget.winfo_children())
-            if widget.winfo_class() in ("TButton", "TCheckbutton", "TEntry", "TCombobox"):
+            scrolled = isinstance(widget, dialogs.PortalChecks)  # its list scrolls: the box must fit, not every row in it
+            if widget.winfo_class() in ("TButton", "TCheckbutton", "TEntry", "TCombobox") or scrolled:
+                if widget.winfo_class() == "TCheckbutton" and any(isinstance(a, dialogs.PortalChecks) for a in _ancestors(widget)):
+                    continue
                 assert widget.winfo_ismapped(), (index, widget)
                 assert widget.winfo_rooty() + widget.winfo_height() <= root.winfo_rooty() + root.winfo_height(), (index, widget)
                 assert widget.winfo_rootx() + widget.winfo_width() <= root.winfo_rootx() + root.winfo_width(), (index, widget)
@@ -248,7 +336,7 @@ def _open_permissions(window, monkeypatch, act):
     """Run permissions_editor with `act(top, editors, buttons)` standing in for the person at the dialog."""
     def fake_wait(top, focus=None):
         top.update()
-        editors = {w.cget("text"): w for w in _walk(top) if isinstance(w, dialogs.ListEditor)}
+        editors = {w.cget("text"): w for w in _walk(top) if isinstance(w, (dialogs.ListEditor, dialogs.PortalChecks))}
         buttons = {w.cget("text"): w for w in _walk(top) if isinstance(w, dialogs.ttk.Button)}
         act(top, editors, buttons)
 
@@ -262,21 +350,56 @@ def test_permissions_editor_returns_the_state_it_was_given_when_nothing_changes(
     assert not app.argv.perms_argv("app", PERMS_STATE, got)[2:]
 
 
+def test_permissions_editor_shows_and_changes_the_limits(window, monkeypatch):
+    state = dict(PERMS_STATE, memory_max="2G", cpu_quota="", tasks_max="")
+
+    def act(top, ed, bt):
+        box = next(w for w in _walk(top) if isinstance(w, dialogs.ttk.LabelFrame) and w.cget("text") == "Permissions")
+        _size, memory, cpu, tasks = [w for w in box.winfo_children() if type(w) is dialogs.ttk.Entry]
+        assert (memory.get(), cpu.get(), tasks.get()) == ("2G", "", "")
+        memory.delete(0, "end")  # emptied: the limit goes
+        cpu.insert(0, "150%")
+        bt["Review changes…"].invoke()
+
+    monkeypatch.setattr(dialogs, "_wait", lambda top, focus=None: (top.update(), act(top, {}, {w.cget("text"): w for w in _walk(top) if isinstance(w, dialogs.ttk.Button)})))
+    got = dialogs.permissions_editor(window.root, "app", state)
+    assert (got["memory_max"], got["cpu_quota"], got["tasks_max"]) == ("", "150%", "")
+    assert app.argv.perms_argv("app", state, got) == ["perms", "app", "--memory-max", "infinity", "--cpu-quota", "150%"]
+
+
 def test_permissions_editor_edits_the_environment_and_the_other_lists(window, monkeypatch):
     def act(top, ed, bt):
         env = ed["Environment"]
         assert env.values(flush=False) == ("A=1", "B=x=y")
         env.box.selection_set(0)
         env.remove()  # A=1 goes
-        env.var.set("CLAUDE_USE_WAYLAND=1")  # text left in the entry counts
+        env.var.set("MYAPP_USE_WAYLAND=1")  # text left in the entry counts
         ed["D-Bus names (talk)"].var.set("org.c.D")
         bt["Review changes…"].invoke()
 
     got = _open_permissions(window, monkeypatch, act)
-    assert got["env"] == ("B=x=y", "CLAUDE_USE_WAYLAND=1") and got["dbus_filter"] == ("org.a.B", "org.c.D")
+    assert got["env"] == ("B=x=y", "MYAPP_USE_WAYLAND=1") and got["dbus_filter"] == ("org.a.B", "org.c.D")
     command = app.argv.perms_argv("app", PERMS_STATE, got)
     assert command[:2] == ["perms", "app"] and "--yes" not in command
-    assert command[command.index("--unset-env") + 1] == "A" and "CLAUDE_USE_WAYLAND=1" in command
+    assert command[command.index("--unset-env") + 1] == "A" and "MYAPP_USE_WAYLAND=1" in command
+
+
+def test_permissions_editor_shows_the_granted_portals_and_builds_the_changes(window, monkeypatch):
+    state = dict(PERMS_STATE, portals=True, portal_interfaces=("Camera", "Usb"))
+
+    def act(top, ed, bt):
+        checks = ed["Privileged portals"].checks
+        assert {n for n, v in checks.items() if v.get()} == {"Camera", "Usb"}
+        checks["Camera"].set(False)
+        checks["OpenURI"].set(True)
+        bt["Review changes…"].invoke()
+
+    monkeypatch.setattr(dialogs, "_wait", lambda top, focus=None: act(top, {w.cget("text"): w for w in _walk(top) if isinstance(
+        w, dialogs.PortalChecks)}, {w.cget("text"): w for w in _walk(top) if isinstance(w, dialogs.ttk.Button)}))
+    got = dialogs.permissions_editor(window.root, "app", state)
+    assert got["portal_interfaces"] == ("OpenURI", "Usb")
+    command = app.argv.perms_argv("app", state, got)
+    assert command == ["perms", "app", "--rm-portal", "Camera", "--add-portal", "OpenURI"]
 
 
 def test_permissions_editor_cancel_returns_none_and_every_editor_fits_the_screen(window, monkeypatch):
@@ -293,7 +416,7 @@ def test_permissions_editor_cancel_returns_none_and_every_editor_fits_the_screen
         bt["Cancel"].invoke()
 
     assert _open_permissions(window, monkeypatch, act) is None
-    assert seen["titles"] == ["D-Bus names (own)", "D-Bus names (talk)", "Directories", "Environment", "Privileged portals"]
+    assert seen["titles"] == ["D-Bus names (own)", "D-Bus names (talk)", "Directories", "Environment", "Privileged portals", "URL schemes"]
 
 
 def test_search_hit_goes_to_the_add_tab(window, monkeypatch):

@@ -24,7 +24,7 @@ Flatpak remains the mature route.
 | Network | `network` shares the host's network namespace: services on the host's loopback and abstract sockets are reachable, as Flatpak's documentation states | `network` goes through `pasta`, outbound only, without the host's loopback; Landlock blocks abstract sockets, and `network_host` requires it ([network](../../understand/desktop/network.md)) |
 | Session bus | filtered by default, with every portal reachable; `socket=session-bus` removes the filter | no bus unless granted; a safe set of portals, the others one by one; the names that control the desktop and the `Flatpak` and `DynamicLauncher` portals are refused ([D-Bus](../../understand/desktop/dbus.md)) |
 | Home | `filesystem=home` and `host` exist; only `~/.var/app` and Flatpak's own directories are hidden | the whole home is refused, as are credential stores, browser profiles and key files; autostart and shell start-up files at most read-only ([filesystem](../../understand/isolation/filesystem.md)) |
-| System calls | a deny list: 19 calls, the new mount API, `clone` with `CLONE_NEWUSER`, `TIOCSTI` and `TIOCLINUX`; `ptrace`, `perf_event_open` and `personality` only without `devel`; `modify_ldt` only without `multiarch` | the same rules, plus `bpf`, `userfaultfd`, `process_vm_readv`/`writev`, `open_by_handle_at`, module and kexec calls, `ioperm`/`iopl` and `io_uring`; `ptrace` and perf always denied; a foreign architecture kills the process ([seccomp](../../understand/isolation/seccomp.md)) |
+| System calls | a deny list: 19 calls, the new mount API, `clone` with `CLONE_NEWUSER`, `TIOCSTI` and `TIOCLINUX`; `ptrace`, `perf_event_open` and any `personality` only without `devel`; `modify_ldt` only without `multiarch` | the same rules, plus `bpf`, `userfaultfd`, `process_vm_readv`/`writev`, `open_by_handle_at`, module and kexec calls, `ioperm`/`iopl` and `io_uring`; `ptrace` and one `personality` value allowed with `devel`, perf always denied; a foreign architecture kills the process ([seccomp](../../understand/isolation/seccomp.md)) |
 | Namespaces and session | pid, ipc and net (unless granted), user with nested namespaces disabled; no UTS or cgroup namespace, no `--new-session`; `--die-with-parent` only with `flatpak run -p` | `--unshare-all` (UTS and cgroup too), `--new-session`, `--die-with-parent` always, the whole process group killed at the end ([lifetime](../../understand/isolation/lifetime.md)) |
 | Host files shown by default | `/etc/machine-id`, the journal sockets, and with `network` the resolver and `gssproxy` sockets | none of these ([bubblewrap](../../understand/isolation/bubblewrap.md)) |
 | Handling the downloaded bytes | pulled and deployed by Flatpak itself (by a root helper for system installations), protected by OSTree and GPG checks | download, extraction, attestation check and icon conversion each run in a jail of their own ([jailed steps](../../understand/acquisition/jailed-steps.md)) |
@@ -35,11 +35,14 @@ Flatpak remains the mature route.
 - **The host's system is hidden.** A runtime is mounted at `/usr`; the host's own files are reachable only through
   `host-os`, `host-etc` or `host`. appjail binds the host's `/usr`, `/lib*` and part of `/etc` read-only: an app can
   list the installed software, every host library is part of what it can reach, and its behaviour depends on the host.
+  Narrowing it was studied and not adopted ([the decision](../isolation/host-view.md)).
 - **Signed transport and central builds.** OSTree commits are GPG-signed per remote, and Flathub builds most apps from a
   public manifest on its own infrastructure. appjail runs the publisher's binary; GPG is a deferred tier and nothing is
   rebuilt.
 - **Resource accounting.** Each instance runs in a systemd scope (`app-flatpak-ID-INSTANCE.scope`), where the session's
-  resource control and `systemd-oomd` apply. appjail sets no cgroup or limit: an app can exhaust memory or CPU.
+  resource control and `systemd-oomd` apply. appjail has the three optional limits `memory_max`, `cpu_quota` and
+  `tasks_max`, applied through a `systemd-run --user --scope` around the launch when set
+  ([resource limits](../isolation/resource-limits.md)); without one an app can exhaust memory or CPU.
 - **Mediated hardware.** A USB portal with per-device grants, conditional permissions (`--device-if`, `--socket-if`) and
   parental controls. appjail binds no input, USB or Bluetooth device.
 - **Sandboxes inside the app.** `flatpak-spawn --sandbox` gives a child a stricter sandbox without letting the app
@@ -55,12 +58,14 @@ Flatpak remains the mature route.
 - System-wide installations, and any number of remotes; appjail is per user, with GitHub, URL and file sources.
 - `flatpak ps`, `kill` and `enter` for running instances.
 - Input, USB, KVM and Bluetooth devices; `ssh-auth`, `gpg-agent`, `pcsc` and `cups` sockets.
-- The accessibility bus, through a filtered proxy on by default: screen readers work. appjail refuses
-  `org.freedesktop.a11y`, so they do not.
-- URL handlers from the app's menu entry (file types are offered with `desktop --mime`); a working Background portal
+- The accessibility bus, through a filtered proxy on by default: screen readers work. appjail gives the same filtered
+  bus only with the `accessibility` permission ([the decision](../desktop/a11y-bus.md)).
+- URL handlers from the app's own menu entry (appjail registers only the schemes you grant, one by one:
+  [links](../desktop/url-handlers.md)); a working Background portal
   (appjail's autostart entries say `flatpak run`); software centres and permission editors; the permission store's
   command line.
-- `--persist`, file forwarding, conditional permissions, a `devel` mode for debuggers and profilers.
+- `--persist`, file forwarding, conditional permissions, a `devel` mode for profilers (appjail's `devel` is for
+  debuggers and tracers: no `perf_event_open`).
 - Masking and pinning updates, `repair`, end-of-life notices for runtimes.
 
 Some exist in both under another shape: `flatpak override` and `perms`, `--filesystem` and `dirs`, `--talk-name` and
@@ -69,10 +74,11 @@ tiers, build attestations, owner pinning, quarantine, the check of the image and
 the Wayland check, refused credential paths, a network without the host's loopback, a microphone granted apart from
 sound, and AppImages run as published.
 
-**Consequences.** The gaps that fit appjail's scope are open items in [deferred work](../deferred.md): the
-accessibility bus, resource limits, a narrower view of the host's system, file-type handlers and a debugging opt-in.
-Runtimes, repositories, system-wide installs and raw device access are not planned. Re-check this page with the
-[related projects](related-projects.md) at each minor release.
+**Consequences.** The gaps that fit appjail's scope were built: the accessibility bus (opt-in, `accessibility`),
+resource limits, file-type handlers, URL handlers through a relay and a debugging opt-in; a narrower view of the host's
+system was studied and not adopted ([the decision](../isolation/host-view.md)). Runtimes, repositories, system-wide
+installs and raw device access are not planned. Re-check this page with the [related projects](related-projects.md) at
+each minor release.
 
 ## References
 

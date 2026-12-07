@@ -23,11 +23,17 @@ meant to give it.
 
 - **Generated, never copied.** `appjail desktop NAME` (or `add --desktop`) writes the entry itself. From the AppImage's
   file it takes only display text (name, comment, generic name, categories, keywords), cleaned and capped, and adds
-  " (appjail)" to the name so an app cannot pose as a host app. The command is always `appjail run NAME`. Only files
+  " (appjail)" to the name so an app cannot pose as a host app. The command is always appjail's own: `appjail run NAME`,
+  or `appjail open` with file types or schemes (below). Only files
   carrying appjail's marker are ever replaced or deleted.
 - **File types are opt-in.** Nothing is registered unless you pick types the app declares, and only types that pass a
-  filter can be picked: no URL handlers, executables, scripts or installers, at most 32. appjail never makes an app the
-  default for anything; with types, the entry runs `appjail open NAME -- FILE...`.
+  filter can be picked: no executables, scripts or installers, at most 32. URL schemes are a separate opt-in, below.
+  appjail never makes an app the default for anything; with types, the entry runs `appjail open NAME -- FILE...`.
+- **Links are a second opt-in.** An app may be given a list of schemes (`schemes`, `--scheme` and `perms --add-scheme`);
+  the entry registers those that the app's own entry also declares, and runs `appjail open NAME -- %U`. When the app is
+  running, `open` writes the checked link to a FIFO that a small relay inside the jail reads, and the relay starts
+  `AppRun LINK` there, so a single-instance app finds its running instance. Files cannot be handed to a running app.
+  Decision: [Links reach a running app through a relay](../../decisions/desktop/url-handlers.md).
 - **Opening binds one file.** `appjail open` grants each file alone for that run, read-only unless the entry was created
   with `--rw`, with the same path checks as any grant. Choosing the file in the file manager is the consent, as in the
   portal's file chooser.
@@ -38,13 +44,17 @@ meant to give it.
 ## Connections
 
 - Opening a file uses the same grant code as `run --file`: [the filesystem view](../isolation/filesystem.md).
-- Text from the AppImage goes through the same cleaner as everything else: [untrusted text](../acquisition/untrusted-text.md).
+- Text from the AppImage goes through the same cleaner as everything else:
+  [untrusted text](../acquisition/untrusted-text.md).
 - Decisions: [Menu entries are written by appjail](../../decisions/desktop/menu-entries.md),
   [Icons rewritten, not decoded](../../decisions/desktop/icons.md).
 
 ## Limits
 
-- No URL handlers, default applications or per-type actions.
+- No default applications or per-type actions. A file opened while the app runs starts a second jail (links are relayed,
+  files are not).
+- The relay is a Python script run by the host's `/usr/bin/python3` inside the jail; without it, an app with `schemes`
+  is refused.
 - A loader bug triggered by the pixel values of a well-formed image is not removed by the rewrite.
 - An app with `display = none` gets no entry, since it would start invisibly.
 

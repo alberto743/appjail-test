@@ -46,6 +46,23 @@ PORTAL_SAFE = ("FileChooser", "Notification", "Settings", "Trash", "Print", "Inh
                "ProxyResolver", "Secret", "Realtime", "MemoryMonitor", "PowerProfileMonitor")
 PORTAL_OPT_IN = ("OpenURI", "Email", "Screenshot", "ScreenCast", "RemoteDesktop", "GlobalShortcuts", "InputCapture",
                  "Camera", "Location", "Account", "Wallpaper", "Background", "Usb")
+# What each opt-in portal lets an app do, in one line each: shown beside its check box in the window. The longer account
+# is docs/understand/desktop/portals.md.
+PORTAL_DESCRIPTIONS = {
+    "OpenURI": "Open links, files and folders in other applications.",
+    "Email": "Have your mail client compose a message, with attachments.",
+    "Screenshot": "Take a screenshot of the screen, a window or an area.",
+    "ScreenCast": "Receive the screen or a window as a video stream, after asking you.",
+    "RemoteDesktop": "Control the keyboard, pointer and touchscreen.",
+    "GlobalShortcuts": "Bind shortcuts that fire whatever window has focus.",
+    "InputCapture": "Capture keyboard and pointer input at the screen edges.",
+    "Camera": "Camera through PipeWire and the portal (browsers). Not the V4L2 `camera` permission.",
+    "Location": "Receive your coordinates as they change.",
+    "Account": "Read your user id, name and avatar.",
+    "Wallpaper": "Set the desktop or lock-screen wallpaper.",
+    "Background": "Ask to keep running in the background and to start at login.",
+    "Usb": "List, watch and open USB devices, each after a prompt.",
+}
 PORTAL_NEVER = ("Flatpak", "DynamicLauncher")
 
 
@@ -60,6 +77,40 @@ def check_portal_interface(name):
     return name
 
 
+# URL schemes an app may be offered as a handler of (`schemes`, docs/decisions/desktop/url-handlers.md).
+SCHEME_RE = re.compile(r"[a-z][a-z0-9+.-]{0,31}")
+SCHEMES_REFUSED = ("file",)  # a path, not a link: `appjail open` binds files itself, one at a time
+MAX_SCHEMES = 16
+MAX_LINK_BYTES = 4000  # a line of this and a newline is written to a pipe atomically (PIPE_BUF is 4096)
+
+
+def check_scheme(name):
+    """A URL scheme an app may be offered as a handler of: lower case, and never `file`."""
+    match(name, SCHEME_RE, "permissions.schemes entry")
+    if name in SCHEMES_REFUSED:
+        raise ManifestError(f"schemes entry {name!r} is refused: files are opened with their own file types")
+    return name
+
+
+def check_link(link, schemes):
+    """A link that came from the desktop, for an app granted `schemes`: its scheme (compared in lower case) must be one of
+    them, and it must be short, free of control characters and unable to read as an option. Returns it unchanged."""
+    if not isinstance(link, str) or not link:
+        raise ManifestError(f"a link must be 1 to {MAX_LINK_BYTES} bytes")
+    try:  # what argv gives for bytes that are not UTF-8 (U+DC80..U+DCFF) is kept; any other lone surrogate has no bytes
+        size = len(link.encode("utf-8", "surrogateescape"))
+    except UnicodeEncodeError:
+        raise ManifestError("the link is not valid text") from None
+    if size > MAX_LINK_BYTES:
+        raise ManifestError(f"a link must be 1 to {MAX_LINK_BYTES} bytes")
+    if any(ord(c) < 32 or ord(c) == 127 for c in link):
+        raise ManifestError("the link contains control characters")
+    scheme, colon, _ = link.partition(":")
+    if not colon or scheme.lower() not in schemes:
+        raise ManifestError(f"the link is not of a scheme this app handles ({', '.join(schemes) or 'none'})")
+    return link
+
+
 def check_dbus_name(name, key="dbus_filter"):
     """A D-Bus name an app may be allowed to talk to; refuses names that hand over the host."""
     match(name, DBUS_NAME_RE, f"permissions.{key} entry")
@@ -69,7 +120,8 @@ def check_dbus_name(name, key="dbus_filter"):
     for blocked in DBUS_BLOCKED:
         hit = base == blocked or base.startswith(blocked + ".") or (wild and blocked.startswith(base + "."))
         if hit:
-            raise ManifestError(f"{key} entry {name!r} is refused: it reaches {blocked}, which can control the host or the desktop")
+            hint = " (an app that needs it for assistive tools takes the `accessibility` permission)" if blocked == "org.freedesktop.a11y" else ""
+            raise ManifestError(f"{key} entry {name!r} is refused: it reaches {blocked}, which can control the host or the desktop{hint}")
     return name
 
 

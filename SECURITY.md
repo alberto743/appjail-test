@@ -22,10 +22,11 @@ they prefer not to be.
 
 ## In scope
 
-- An app getting more than its manifest grants: files, D-Bus names, portals, sockets, network, devices.
+- An app getting more than its manifest grants: files, D-Bus names, portals, the accessibility bus, sockets, network,
+  devices; or running without a resource limit it was given.
 - A way around the hash, attestation, quarantine, tier-downgrade or owner-change checks of `add` and `update`.
 - Unsafe handling of untrusted data: catalogs, manifests, release metadata, AppImage contents (path traversal, symlinks,
-  terminal escape sequences).
+  terminal escape sequences), an app's terminal output without `raw_terminal`, links handed to an app.
 - Weaknesses in the release workflows or the pinned helper binaries (`gh`, DwarFS).
 
 ## Out of scope
@@ -40,6 +41,10 @@ they prefer not to be.
   outside appjail's confined services reaching the other objects of a process that took it over after the app started is
   a documented limit; reaching another process's objects, a confined service's other objects, or a refused name's owner
   that owned it at launch is in scope.
+- The host's `/usr`, `/bin`, `/sbin` and `/lib*` being readable, and their programs runnable, inside the jail: a
+  documented limit
+  ([the filesystem view](https://alberto743.github.io/appjail/understand/isolation/filesystem/#the-hosts-system-directories)).
+  Reaching a file of the host outside them is in scope.
 - What a granted permission allows, and what a tier means: tiers 3 to 5 prove "unchanged", not "safe".
 - Flaws in the installed apps, or in bubblewrap, the kernel, pasta, `gh` or DwarFS themselves. Report those upstream; if
   appjail's use of them makes the flaw reachable, report that here.

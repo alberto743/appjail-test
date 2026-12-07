@@ -27,27 +27,29 @@ the other switches only when true. Each key is described in the [permission refe
 
 | Key | Type |
 |---|---|
-| `network`, `network_host`, `audio`, `mic`, `gpu`, `camera`, `portals`, `userns`, `linger`, `full_wayland` | boolean |
+| `network`, `network_host`, `audio`, `mic`, `gpu`, `camera`, `portals`, `userns`, `linger`, `full_wayland`, `raw_terminal`, `devel`, `accessibility` | boolean |
 | `audio_mode` | `"pipewire"` (default, not written) or `"pulse"` |
 | `display` | `"wayland"` (default), `"xwayland"`, `"xwayland-rootful"`, `"none"` |
 | `display_size` | `"WxH"`, each side 320 to 8192; written only when not `1280x800` |
+| `memory_max`, `cpu_quota`, `tasks_max` | strings in systemd's syntax (`"2G"`, `"200%"`, `"512"`); written only when set ([resource limits](../understand/isolation/resource-limits.md)) |
 | `dirs` | list of absolute or `~/` paths, each optionally `:ro` or `:rw` |
 | `dbus_filter`, `dbus_own` | lists of D-Bus names, optionally ending in `.*` |
 | `portal_interfaces` | list of opt-in portal interface names (needs `portals = true`) |
+| `schemes` | list of lower-case URL schemes (`[a-z][a-z0-9+.-]*`, at most 32 characters each, 16 entries, never `file`); written only when not empty |
 
 Consistency rules: `network_host` needs `network`, `mic` needs `audio`, `portal_interfaces` needs `portals`.
 
 ## `[env]`
 
 Optional table of environment variables for the app, name to string value; omitted when empty, written sorted. Names
-match `[A-Z_][A-Z0-9_]{0,63}`, values have at most 1024 characters and no control characters (empty is allowed), at
-most 32 entries. Names appjail sets itself and common loader, interpreter and plugin hooks are refused (the lists are in [policy
-lists](policy.md#environment-variables)). Updates never change it. The file is plain text under git: keep tokens and
-passwords out of it.
+match `[A-Z_][A-Z0-9_]{0,63}`, values have at most 1024 characters and no control characters (empty is allowed), at most
+32 entries. Names appjail sets itself and common loader, interpreter and plugin hooks are refused (the lists are in
+[policy lists](policy.md#environment-variables)). Updates never change it. The file is plain text under git: keep tokens
+and passwords out of it.
 
 ```toml
 [env]
-CLAUDE_USE_WAYLAND = "1"
+MYAPP_USE_WAYLAND = "1"
 ```
 
 ## Examples

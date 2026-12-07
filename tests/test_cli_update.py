@@ -228,6 +228,9 @@ def test_list(h):
     update(h, FakeClient(release_=release2()))
     c = Script()
     cli.cmd_list(c)
+    assert c.lines[:5] == ["app", "  • version: v1.0", "  • source: github:o/App", "  • tier: 3", "  • update: v2.0"]
+    c = Script()
+    cli.cmd_list(c, table=True)
     header, row = c.lines[:2]
     assert header.split() == ["NAME", "VERSION", "SOURCE", "TIER", "UPDATE"]
     assert row.split() == ["app", "v1.0", "github:o/App", "3", "v2.0"]
@@ -235,6 +238,10 @@ def test_list(h):
     c = Script()
     cli.cmd_list(c, long=True)
     assert "grants: network" in c.text and "display: wayland" in c.text
+    assert c.lines[0] == "app" and "NAME" not in c.text
+    c = Script()
+    cli.cmd_list(c, long=True, table=True)
+    assert c.lines[0].split()[0] == "NAME" and "grants: network" in c.text
 
 
 def test_list_json(h, capsys):
@@ -330,7 +337,7 @@ def test_perms_declined_or_invalid_changes_nothing(h, tmp_path):
 def test_main_dispatch(h, capsys):
     installed(h)
     assert cli.main(["list"]) == 0
-    assert "app   v1.0" in capsys.readouterr().out
+    assert "  • version: v1.0" in capsys.readouterr().out
     assert cli.main(["perms", "nope"]) == 1
 
 
@@ -644,3 +651,27 @@ def test_pattern_on_a_pinned_app_and_private_redirects_on_a_github_app_are_refus
     assert code == 1 and "a pinned app is never updated" in c.text
     code, c = update(h, FakeClient(release_=release2()), extra=("--channel", "stable", "--allow-private-redirects"))
     assert code == 1 and "--allow-private-redirects applies to apps installed from a URL" in c.text
+
+
+def test_add_and_perms_schemes(h):
+    client = FakeClient()
+    with pytest.raises(Abort, match="refused"):
+        h.add(client=client, extra=("--scheme", "file"))
+    assert client.calls == []
+    path = installed(h, extra=("--scheme", "Gemini"))
+    assert manifest.load(path).permissions.schemes == ("gemini",)
+
+    def perms(*argv):
+        c = Script()
+        cli.cmd_perms(cli.build_parser().parse_args(["perms", "app", "--yes", *argv]), c)
+        return c
+
+    c = perms("--add-scheme", "gopher")
+    assert "+ gopher" in c.text and "gopher: link" in c.text
+    assert manifest.load(path).permissions.schemes == ("gemini", "gopher")
+    perms("--rm-scheme", "GEMINI")
+    assert manifest.load(path).permissions.schemes == ("gopher",)
+    with pytest.raises(Abort, match="not granted"):
+        perms("--rm-scheme", "gemini")
+    with pytest.raises(Abort, match="--add-scheme"):
+        perms("--add-scheme", "bad scheme")

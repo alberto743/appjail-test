@@ -1,6 +1,6 @@
 # Process lifetime
 
-*Part of [Isolation](index.md). Previous: [Landlock](landlock.md).*
+*Part of [Isolation](index.md). Previous: [Landlock](landlock.md). Next: [resource limits](resource-limits.md).*
 
 ## What it is
 
@@ -29,7 +29,7 @@ launcher starts the real program in the background and exits would be killed the
   *lifeline*: a pipe whose writing end only appjail holds. A small watcher inside the jail's namespace reads it; when
   appjail dies, the pipe closes, and the watcher kills every process of the namespace (it acts only if it is process 1
   of a private PID namespace, so it can never reach anything outside).
-- **Helper processes die with the app.** The D-Bus proxy, the private audio graph and the portal identity are started
+- **Helper processes die with the app.** The D-Bus proxies, the private audio graph and the portal identity are started
   for the app and stopped when it ends; each of them also dies with appjail.
 - **An app's files stay while it runs.** Every launch holds a shared lock on the app (`locks/NAME.run`) from the moment
   its tree is ready until the jail ends; the kernel drops it when appjail exits, however it exits. `remove` and `reset`
@@ -43,8 +43,18 @@ launcher starts the real program in the background and exits would be killed the
 Some launchers start the real app as a detached child and exit at once (VSCodium's does). Under the default rule the
 jail, and the app with it, would end immediately. The `linger` permission changes the rule for one app: the command runs
 under a small supervisor inside the jail that becomes the *subreaper* of the jail (detached processes are re-parented to
-it rather than to process 1) and exits, with the command's exit status, only when no process of the app is left. It
+it rather than to process 1) and exits, with the command's exit status, only when no process of the app is left. What
+was already running when it started (the link relay below, the script that starts a private Xwayland, and their
+helpers) is not the app's, so it is not waited for. It
 grants nothing: it only changes when the jail ends.
+
+### Apps that receive links: the relay
+
+An app granted URL `schemes` also runs under a supervisor, which reads links from a FIFO that the launch holds open and
+starts `AppRun LINK` inside the jail for each, so a single-instance app hands the link to the instance already running
+(a second jail could not: it has its own PID namespace). The FIFO is closed with the launch. With `linger` the relay is
+the outer supervisor and stays until `linger` ends. Decision:
+[Links reach a running app through a relay](../../decisions/desktop/url-handlers.md).
 
 ## Connections
 
@@ -61,6 +71,8 @@ grants nothing: it only changes when the jail ends.
   runtime directory is emptied.
 - With `linger`, an app that leaves a process behind (a crash reporter, a background service of its own) keeps
   `appjail run` from returning until that process exits. Ctrl-C still ends everything.
+- The supervisors of `linger` and of the [link relay](../desktop/menu-entries.md) are Python scripts run by the host's
+  `/usr/bin/python3` inside the jail; without it, an app with either is refused.
 - An update of a running app downloads and checks the new version, then fails before replacing anything; a candidate
   in quarantine stays pending, and `update` installs it once the app is closed.
 - Extracting a large app can hold the exclusive lock for longer than a minute, so a command started meanwhile on the

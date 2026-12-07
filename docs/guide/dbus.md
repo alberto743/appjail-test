@@ -67,7 +67,8 @@ talking to whoever holds the name now
 
 ## Finding the names an app needs
 
-- **The app's own messages.** Run it from a terminal (`appjail run NAME`) and look for D-Bus errors such as
+- **The app's own messages.** Run it from a terminal (`appjail run NAME`; appjail removes control sequences from what
+  it prints, which leaves these messages readable) and look for D-Bus errors such as
   `The name org.example.Service was not provided by any .service files` or `ServiceUnknown`: they name the service.
 - **The app's Flatpak manifest**, if it is on Flathub: the `--talk-name=` and `--own-name=` lines of its `finish-args`
   are the names its developers found necessary. They are a starting point, not a list to copy whole: a Flatpak app
@@ -81,7 +82,8 @@ Grant one name at a time, and keep only what makes a visible difference.
 
 Names that would hand over the desktop are refused, with a message, whatever you ask: the bus itself, systemd, the
 desktop shells (GNOME Shell, Mutter, Cinnamon, Muffin, KWin, Plasma's shell), the session manager, the settings
-database (`dconf`), GVfs, the accessibility bus, global shortcuts, the screensaver, the clipboard manager, and the
+database (`dconf`), GVfs, the accessibility names (`--allow accessibility` gives the accessibility bus through its own
+filter), global shortcuts, the screensaver, the clipboard manager, and the
 portals' own names (use `--allow portals`). On GNOME and Cinnamon these names are what keeps an app from capturing the
 screen and typing into other windows ([why](../decisions/desktop/dbus-refused.md)). An app cannot *own* a name in a
 desktop namespace (`org.freedesktop.`, `org.gnome.`, `org.kde.`, `org.gtk.`, ...), so it cannot impersonate the
