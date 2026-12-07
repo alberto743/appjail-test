@@ -30,6 +30,10 @@ most command-line tools, converters and editors render fine without a GPU.
   directory (read-only, with the `/sys/dev/char` link that tools follow to identify it). Output, metadata and codec nodes
   and the media controller stay out; the rest of `/sys` is absent unless `gpu` is granted too. The seccomp filter lets
   the V4L2 requests through.
+- **A limit.** GNOME's Wayland socket lists `wp_drm_lease_device_v1`, which sends every client with a window an
+  unprivileged render-node descriptor, with or without `gpu`: the driver's attack surface, not control of the display
+  ([why it is allowed](../../decisions/desktop/wayland-allowlist.md)). Not granting `gpu` keeps the device nodes and
+  `/sys` out of the jail, not that descriptor.
 - **The Camera portal** is the route for apps that reach the camera through PipeWire (browsers): `--allow portals
   --portal Camera`. No device is bound into the jail then; the portal asks you.
 
@@ -44,8 +48,16 @@ most command-line tools, converters and editors render fine without a GPU.
 
 - Every capture device present at start is visible; there is no per-camera choice, and a camera plugged in later appears
   at the next start.
-- Tested with the kernel's `vivid` virtual camera; a real USB webcam, unplugging while the app runs, and a real camera
-  through the portal are still to check.
+- An app that finds its camera by listing `/dev` and filtering on the file type sees none. bwrap builds `/dev` as a
+  tmpfs and mounts each granted node over a placeholder file, so a directory listing reports the node as a regular file,
+  while `stat` and `open` on its path see the device. Apps that open `/dev/video0` by path work; Webcamoid's V4L2 plugin,
+  which lists `/dev` with Qt's `QDir::System` filter, finds nothing (measured with a real laptop camera: it finds both
+  nodes once the host's `/dev` is bound whole). appjail does not bind the whole of `/dev` to work around it. The Camera
+  portal does not help: it is for apps that connect to PipeWire through the portal, and Webcamoid's PipeWire plugin
+  neither calls it nor loads in the AppImage tested.
+- Tested with the kernel's `vivid` virtual camera and, for V4L2 capture, one real laptop camera (Webcamoid, the listing
+  problem above); a real USB webcam, unplugging while the app runs, and a real camera through the portal are still to
+  check.
 
 ## References
 

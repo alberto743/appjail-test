@@ -44,6 +44,11 @@ An option that does not apply to the chosen source is refused, never ignored.
 
 `appjail remove APP [--yes]`: delete the app, its private home, its menu entry, and its portal grants and decisions.
 
+### `reset`
+
+`appjail reset APP [--yes]`: delete the app's private home (its settings and data), keeping the app, its manifest, its
+permissions and its menu entry. The next run starts with an empty home.
+
 ## Running
 
 ### `run`
@@ -81,6 +86,7 @@ after and ask before saving.
 | `--add-dbus NAME`, `--rm-dbus NAME` | a session-bus name to talk to |
 | `--add-dbus-own NAME`, `--rm-dbus-own NAME` | a session-bus name to own |
 | `--add-portal NAME`, `--rm-portal NAME` | an opt-in portal interface |
+| `--set-env NAME=VALUE`, `--unset-env NAME` | an environment variable of the app, from the manifest's `[env]` |
 | `--yes` | do not ask |
 
 ### `portals`

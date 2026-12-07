@@ -41,6 +41,9 @@ version control.
   belong to the source's kind (an owner id on a URL app) are refused too.
 - **Permissions default to denied.** A missing key in `[permissions]` means no; the writer always records the main
   switches explicitly, so a manifest shows what was decided.
+- **Environment.** An optional `[env]` table gives the app variables it needs to start. It is data like the rest: names
+  appjail sets itself and code-loading hooks are refused, and updates never change it
+  ([decision](../../decisions/isolation/environment.md)).
 - **Written by appjail, last.** The writer is deterministic and atomic (a temporary file renamed over the old one), and
   refuses to write an invalid manifest. On install and update it is written after the image and the tree are in place,
   so a failure never leaves a manifest that points at nothing.

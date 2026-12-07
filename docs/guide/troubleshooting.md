@@ -4,6 +4,7 @@
 |---|---|
 | bwrap fails with `Operation not permitted` or `setting up uid map: Permission denied` | Unprivileged user namespaces are blocked. On Ubuntu, AppArmor restricts them (`kernel.apparmor_restrict_unprivileged_userns`); relaxing that, or giving bubblewrap its own AppArmor profile, changes a protection of the whole system, so decide for yourself. See [namespaces](../understand/isolation/namespaces.md). |
 | `no usable Wayland session` or `Wayland socket not found` | `run` needs a Wayland session (`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`), which a plain ssh login does not have. A command-line app needs no window: `perms APP --display none`. |
+| `Missing X server or $DISPLAY` (an Electron app that defaults to X11) | `perms APP --display xwayland`, or give the app its own switch for Wayland as a variable: `perms APP --set-env NAME=VALUE` ([environment variables](permissions.md#environment-variables)). |
 | An X11-only app shows no window | `perms APP --display xwayland`, or on GNOME `--display xwayland-rootful` (needs `openbox`). |
 | `run` refuses an app, naming privileged interfaces or interfaces "not known to it" | See [Wayland compositors](compositors.md). |
 | `run` refuses an app, saying a `dbus_filter` entry "is owned by the same process as" a refused name | The granted name's process also serves a name that controls the desktop, and a grant reaches the whole process. Remove the entry: `perms APP --rm-dbus NAME`. Notifications, the secret service, media players and the tray watcher are confined and never refused this way. See [D-Bus and portals](dbus.md). |
@@ -13,7 +14,7 @@
 | No sound | `perms APP --allow audio`. If a warning says the private audio graph is unavailable, install the PipeWire packages listed in [Getting started](getting-started.md). |
 | `no asset in TAG matches 'PATTERN'` | The publisher renamed the release's files. Pick the right one from the list shown and run `update APP --pattern 'NEW-*-PATTERN.AppImage'` ([Updates](updates.md#when-the-release-file-was-renamed)). |
 | `redirect to a private network address refused` | The server of a URL app or catalog redirected the download to a machine of your local network. If you expect that (an intranet mirror), add `--allow-private-redirects` to that command ([why](../decisions/acquisition/private-redirects.md)). |
-| A file or folder on a USB drive cannot be granted or opened | Your system mounts drives under `/run/media`, which is refused. See [removable media](files.md#removable-media-usb-drives-sd-cards). |
+| A file or folder on a USB drive cannot be granted or opened | Grant the drive's own mount point (`/media/USER/LABEL`, or `/run/media/USER/LABEL` with your own user name), not the directory above it, and not another user's drive. See [removable media](files.md#removable-media-usb-drives-sd-cards). |
 | `GitHub API rate limit reached` | 60 requests an hour without a token. Set `GITHUB_TOKEN`. |
 | `unsquashfs is not installed` | Install `squashfs-tools`. |
 | A DwarFS-based AppImage | `appjail tools install dwarfs`. |
