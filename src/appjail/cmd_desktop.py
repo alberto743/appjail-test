@@ -3,6 +3,8 @@
 
 """`appjail desktop`: the menu entry of an app, and the hooks `add`, `update` and `remove` call."""
 
+import shutil
+
 from . import desktop, manifest, store
 from .console import Abort
 
@@ -16,10 +18,11 @@ def _check(name):
         raise Abort(f"'{name}' has no extracted tree; run it once (`appjail run {name}`) and retry")
 
 
-def file_type_state(name):
-    """(offered, ignored, registered, rw) of an app: what it declares and passes the filter, what it declares and does not,
-    and what its installed entry registers (empty, read-only, when there is no entry)."""
-    fields = desktop.read_app_desktop(store.root_path(name))
+def file_type_state(name, fields=None):
+    """(offered, ignored, registered, rw, has_entry) of an app: what it declares and passes the filter, what it declares
+    and does not, and what its installed entry registers (empty, read-only, when there is no entry). `fields`: the app's
+    own .desktop fields when the caller has read them already."""
+    fields = desktop.read_app_desktop(store.root_path(name)) if fields is None else fields
     offered, ignored = desktop.split_mimes(fields.get("MimeType"))
     state = desktop.installed_state(name)
     return offered, ignored, (state[0] if state else []), bool(state and state[1]), state is not None
@@ -31,6 +34,7 @@ def show_file_types(name, console):
     if not has_entry:
         console.out(f"{name} has no menu entry.")
     else:
+        console.out("Icon       : " + desktop.icon_status(name, store.root_path(name)))
         mode = "read-write" if rw else "read-only"
         console.out("Registered : " + (f"{', '.join(registered)} ({mode})" if registered else "none (launcher only)"))
     console.out("Offered    : " + (", ".join(m + (" *" if m in registered else "") for m in offered) or "none"))
@@ -72,7 +76,7 @@ def install_entry(name, console, args, yes=False, ask=True):
     _check(name)
     root = store.root_path(name)
     fields = desktop.read_app_desktop(root)
-    declared, ignored, current, was_rw, has_entry = file_type_state(name)
+    declared, ignored, current, was_rw, has_entry = file_type_state(name, fields)
     mimes = _select(console, declared, args, current if has_entry else None, yes or not ask)
     rw = bool(args.rw) or bool(was_rw and not args.mime and not args.mime_all)
     shown = desktop.display_fields(fields, name)
@@ -92,7 +96,9 @@ def install_entry(name, console, args, yes=False, ask=True):
     console.out("Icon       : " + (f"{size} PNG" if size else "none"))
     if note:
         console.out(f"note: {note}")
-    if not desktop.refresh_cache() and mimes:
+    if size and not shutil.which(desktop.ICON_CACHE_TOOL):
+        console.out("note: gtk-update-icon-cache (libgtk-3-bin) is not installed; the icon may appear only after the next login")
+    if mimes and not shutil.which(desktop.DESKTOP_DB_TOOL):
         console.out("note: update-desktop-database (desktop-file-utils) is not installed; the file types may appear after the next login")
 
 
@@ -131,10 +137,12 @@ def refresh_after_update(name, console):
     declared = file_type_state(name)[0]
     kept = [m for m in mimes if m in declared]
     try:
-        desktop.install(name, store.root_path(name), kept, rw)
+        _, _, note = desktop.install(name, store.root_path(name), kept, rw)
     except desktop.DesktopError as e:
         console.out(f"  menu entry not refreshed: {e}")
         return
+    if note:
+        console.out(f"  menu entry: {note}")
     if dropped := [m for m in mimes if m not in declared]:
         console.out(f"  menu entry: no longer offered by the app: {', '.join(dropped)}")
     if new := [m for m in declared if m not in mimes]:

@@ -271,6 +271,19 @@ def test_merge_dirs_read_write_wins_and_order_is_kept():
     ("~/.local/bin", "rw", True),
     ("~/.config/myapp", "rw", False),
     ("~/.config/autostart/x", "rw", True),
+    ("~/.local/lib", "", False),
+    ("~/.local/lib/python3.13/site-packages", "rw", True),  # a .pth there runs in every host Python
+    ("~/.local/share/thumbnailers", "rw", True),
+    ("~/.local/share/kio/servicemenus", "rw", True),
+    ("~/.local/share/kservices5/ServiceMenus", "rw", True),
+    ("~/.local/share/nautilus/scripts", "rw", True),
+    ("~/.local/share/nemo/actions", "rw", True),
+    ("~/.local/share/nemo/scripts", "rw", True),
+    ("~/.local/share/nautilus", "rw", True),  # holds the scripts directory
+    ("~/.local/share/myapp", "rw", False),
+    ("~/.local/share/icons", "", False),
+    ("~/.local/share/icons/hicolor", "rw", True),  # decoded by the desktop, cached by gtk-update-icon-cache
+    ("~/.icons", "rw", True),
     ("~/.ssh", "", True),
     ("~/Documents", "rw", False),
     ("/mnt/data", "rw", False),
@@ -308,6 +321,20 @@ def test_userns_defaults_to_denied_and_round_trips():
     m = make(permissions=Permissions(userns=True))
     assert manifest.loads(manifest.dumps(m)).permissions.userns is True
     assert "userns = false" in manifest.dumps(make())
+
+
+def test_linger_defaults_to_off_is_written_only_when_on_and_round_trips():
+    assert Permissions().linger is False
+    assert "linger" not in manifest.dumps(make())
+    m = make(permissions=Permissions(linger=True))
+    assert "linger = true" in manifest.dumps(m)
+    assert manifest.loads(manifest.dumps(m)).permissions.linger is True
+
+
+def test_linger_must_be_a_boolean():
+    text = manifest.dumps(make(permissions=Permissions(linger=True))).replace("linger = true", 'linger = "yes"')
+    with pytest.raises(manifest.ManifestError, match="linger"):
+        manifest.loads(text)
 
 
 def test_channel_defaults_to_stable_and_round_trips():
