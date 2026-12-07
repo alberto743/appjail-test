@@ -50,3 +50,7 @@ machine.
   `gio open`, `xdg-open` and a real Electron application (Obsidian; Joplin's own check is unreliable) were measured in
   the guests ([evidence](../develop/url-handler-evidence.md)).
 - Network: IPv6 over a real internet route (tested only on a simulated network).
+- GUI: `appjail-gui` opening once, without jumping, on a real desktop with two monitors, and keeping its size and
+  divider across a restart (measured under headless mutter with two virtual monitors); on a desktop at 200 %, drawn
+  at twice the size with every page in view, within the monitor it opens on (stacked monitors, read from `xrandr`;
+  the guests reproduce 192 dpi text through fontconfig).

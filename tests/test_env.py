@@ -9,7 +9,17 @@ from appjail import cli, grants, manifest, runtimejail, store
 from appjail.errors import RunError
 from appjail.manifest import Manifest, ManifestError
 
-from .helpers import FakeClient, Script, build, release2, update
+from .helpers import (
+    FAKE_APPIMAGE,
+    FakeClient,
+    Script,
+    UrlServer,
+    build,
+    install_file,
+    install_url,
+    release2,
+    update,
+)
 
 
 def sample(**kw):
@@ -126,6 +136,40 @@ def test_perms_refuses_bad_env(h):
     assert saved().env == ()
 
 
+# -- add --env ---------------------------------------------------------------------------
+
+
+def test_add_sets_env_and_says_it_is_in_clear_text(h):
+    c = h.add(extra=("--env", "MYAPP_USE_WAYLAND=1", "--env", "B=2"))
+    assert saved().env == (("B", "2"), ("MYAPP_USE_WAYLAND", "1"))
+    assert "B=2, MYAPP_USE_WAYLAND=1" in c.text and "plain text" in c.text
+    assert "plain text" not in h.add(source="o/Other", extra=("--name", "other")).text
+
+
+@pytest.mark.parametrize("spec", ["NOVALUE", "PATH=/x", "LD_PRELOAD=/x.so", "lower=1"])
+def test_add_refuses_bad_env_before_any_network_access(h, spec):
+    client = FakeClient()
+    with pytest.raises(cli.Abort, match="--env"):
+        h.add(client=client, extra=("--env", spec))
+    assert client.calls == []
+    h.assert_nothing_installed()
+
+
+def test_add_file_sets_env_and_refuses_a_bad_one(h, tmp_path):
+    image = tmp_path / "App.AppImage"
+    image.write_bytes(FAKE_APPIMAGE)
+    with pytest.raises(cli.Abort, match="--env PATH"):
+        install_file(h, image, "--env", "PATH=/x")
+    h.assert_nothing_installed()
+    install_file(h, image, "--env", "A=1")
+    assert saved().env == (("A", "1"),)
+
+
+def test_add_url_sets_env(h):
+    install_url(h, UrlServer(), "--env", "A=2")
+    assert saved().env == (("A", "2"),)
+
+
 def test_env_survives_a_permission_change_and_an_update(h):
     h.add()
     perms("--set-env", "A=1")
@@ -133,3 +177,21 @@ def test_env_survives_a_permission_change_and_an_update(h):
     assert saved().env == (("A", "1"),)
     update(h, FakeClient(release_=release2()), days=0)
     assert saved().version == "v2.0" and saved().env == (("A", "1"),)
+
+
+def test_as_many_entries_as_the_limit_are_accepted():
+    manifest.validate(sample(env=tuple((f"V{i}", "1") for i in range(grants.ENV_MAX_ENTRIES))))
+
+
+@pytest.mark.parametrize("env", [[("A", "1")], (("A",),), (("A", "1", "2"),), (["A", "1"],)])
+def test_env_must_be_a_tuple_of_pairs(env):
+    with pytest.raises(ManifestError, match="must be a table"):
+        manifest.validate(sample(env=env))
+
+
+def test_the_changes_name_what_was_added_changed_and_removed():
+    from appjail.console import ARROW
+    from appjail.permargs import env_changes
+    lines = env_changes((("KEEP", "1"), ("MOVE", "a"), ("GONE", "x")), (("KEEP", "1"), ("MOVE", "b"), ("NEW", "2")))
+    assert lines == [("env", "+ NEW=2"), ("env", f"MOVE: a {ARROW} b"), ("env", "- GONE")]
+    assert env_changes((("A", "1"),), (("A", "1"),)) == []

@@ -9,7 +9,7 @@ import zlib
 
 import pytest
 
-from appjail import pngclean
+from appjail import pngclean, textsafe
 from appjail.errors import RunError
 from appjail.gui import apps, icons
 
@@ -151,11 +151,26 @@ def test_app_icon_gives_each_size_with_its_margin_as_a_png_pngclean_accepts():
     assert icons.app_icon(b"nope", (32,)) is None
 
 
+@pytest.mark.parametrize(("width", "height", "radius", "border", "line"), [
+    (160, 48, 8, "#cbd5e1", 1.0), (333, 100, 16, "#cbd5e1", 2.0), (400, 300, 10, "#e2e8f0", 1.04), (96, 24, 9, None, 1.0),
+    (4, 120, 4, None, 1.0), (120, 4, 4, None, 1.0), (20, 20, 8, "#000000", 1.0), (21, 300, 3, "#000000", 1.5)])
+def test_a_frame_is_the_same_as_one_drawn_in_full(width, height, radius, border, line):
+    """frame() draws its corners and repeats the straight middle: the pixels are those of a full drawing."""
+    full = icons.Canvas(width, height)
+    if border:
+        full.paint(icons.rounded_rect(0, 0, width, height, radius), border)
+        full.paint(icons.rounded_rect(line, line, width - line, height - line, max(radius - line, 0)), "#ffffff")
+    else:
+        full.paint(icons.rounded_rect(0, 0, width, height, radius), "#ffffff")
+    assert icons.frame(width, height, radius, "#ffffff", border, line) == full.png()
+
+
 def test_drawn_images_are_valid_and_the_stand_in_depends_only_on_the_name():
     for png in (icons.frame(20, 20, 8, "#ffffff", "#000000"), icons.logo(64), icons.check(18, "#ffffff", "#000000", margin=7),
                 icons.radio(18, None, "#0369a1", "#ffffff"), icons.switch(20, "#0369a1", "#ffffff", 8)):
         assert png.startswith(pngclean.MAGIC) and zlib.decompress(png[png.index(b"IDAT") + 4:-16])
-    assert icons.stand_in("lagrange", 32) == icons.stand_in("lagrange", 32) != icons.stand_in("htop", 32)
+    assert icons.stand_in_hue("lagrange") == icons.stand_in_hue("lagrange") != icons.stand_in_hue("htop")
+    assert icons.stand_in("#0ea5e9", 32) != icons.stand_in("#8b5cf6", 32)
     assert icons.decode_png(icons.logo(64)) is not None
     logo = icons.decode_png(icons.logo(64))
     assert rgba_at(logo, 0, 0)[3] < 64 and rgba_at(logo, 32, 32)[3] == 255  # rounded corner, solid middle
@@ -205,6 +220,37 @@ def test_card_has_the_grants_as_chips_and_the_rest_as_lines(h):
     assert card["grants"] == ["network"]
     assert ("plain", "no menu entry") in card["badges"]
     assert "dbus: org.example.A" in card["lines"] and not any(line.startswith("grants:") for line in card["lines"])
+    assert not any("channel" in text or "update seen" in text for _kind, text in card["badges"])
+    assert not any(line.startswith("file types:") for line in card["lines"])
+
+
+def test_search_hits_ask_for_the_limit_or_everything_and_clean_the_texts(monkeypatch):
+    from appjail import index
+    asked = []
+
+    def search(words, limit):
+        asked.append((words, limit))
+        return [index.Hit("x\x1b[31m", "d\x07", "github:o/x", "", "db")], 1, ["db"]
+    monkeypatch.setattr(index, "search", search)
+    hits, total, searched = apps.search_hits("gemini  browser", 20, False)
+    assert asked[-1] == (["gemini", "browser"], 20) and (total, searched) == (1, ["db"])
+    assert hits[0].name == textsafe.clean("x\x1b[31m") and "\x07" not in hits[0].description
+    for limit, show_all in ((20, True), (None, False)):
+        apps.search_hits("x", limit, show_all)
+        assert asked[-1][1] == 10 ** 9  # "All", or no limit given: every match
+
+
+def test_card_badges_name_the_channel_an_update_seen_and_the_menu_entry(h, monkeypatch, tmp_path):
+    from datetime import UTC, datetime
+
+    from appjail import updater
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    h.add(extra=["--prerelease", "--desktop"])
+    updater.note_seen("app", "k", "v2.0", datetime.now(UTC))
+    card = apps.card("app")
+    assert ("plain", "channel prerelease") in card["badges"] and ("plain", "menu entry") in card["badges"]
+    assert any(kind == "warn" and text.startswith("update seen: v2.0") for kind, text in card["badges"])
+    assert any(line.startswith("file types: ") for line in card["lines"])
 
 
 def test_card_of_an_unreadable_manifest_says_so(h):

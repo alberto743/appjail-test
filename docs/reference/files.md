@@ -15,11 +15,13 @@ converted).
 | `~/.local/share/appjail/apps/NAME/root/` | the extracted tree, with `root.sha256` and `root.tree.sha256` beside it |
 | `~/.local/share/appjail/apps/NAME/home/` | the app's private home, `/home/app` in the jail |
 | `~/.local/share/appjail/apps/NAME/etc/` | the generated `passwd` and `group` of the jail |
+| `~/.local/share/appjail/apps/NAME/icon.png` | the app's icon rewritten by appjail, made at `add` and `update`; the menu entry's icon and the window's are made from it |
 | `~/.local/share/appjail/apps/NAME/pending.json` | a candidate in quarantine (and `pending.AppImage` for URL apps) |
 | `~/.local/share/appjail/tools/` | the pinned helper tools |
 | `~/.local/share/appjail/index/sources.json` | the registered catalog sources |
 | `~/.local/share/appjail/index/NAME/` | per source: `current.json`, `previous.json` (for `index rollback`) and `state.json` (hash, revision, update time and, for appjail-db, the commit) |
 | `~/.local/share/appjail/staging/` | temporary directories, removed when the step ends |
+| `~/.local/share/appjail/gui.json` | `appjail-gui`'s window size and list width, and the desktop's last dark or light answer, written when the window closes; safe to delete ([why here](../decisions/project/gui-look.md)) |
 | `~/.local/share/appjail/locks/` | per app, `NAME.lock` (one change at a time) and `NAME.run` (held while the app runs); empty, kept after `remove` ([why](../decisions/isolation/app-lock.md)) |
 | `~/.local/share/appjail/run/` | per running app with `schemes`, `NAME.link`: the FIFO that `open` writes links to, made by a launch and removed when it ends ([why](../decisions/desktop/url-handlers.md)) |
 | `${XDG_DATA_HOME:-~/.local/share}/applications/appjail-NAME.desktop` | an app's menu entry |
@@ -56,4 +58,4 @@ No other variable of yours reaches an app: the jail's environment is cleared and
 | `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE` and toolkit hints (`GDK_BACKEND`, `QT_QPA_PLATFORM`, `MOZ_ENABLE_WAYLAND`, `ELECTRON_OZONE_PLATFORM_HINT`, `SDL_VIDEODRIVER`) | for a Wayland app; X11 values and `DISPLAY` for an Xwayland app; none with `display = none` |
 | `DBUS_SESSION_BUS_ADDRESS`, `PULSE_SERVER`, `GTK_USE_PORTAL`, `AT_SPI_BUS_ADDRESS` | only with the grants that need them |
 | `TERM`, `TERMINFO_DIRS` | with `raw_terminal` or `run --raw`: your `TERM`, and the host's terminfo directories; the `[env]` table may set them instead |
-| the names in the manifest's `[env]` table | as set with `perms --set-env`; never one of the names above, except `TERM` and `TERMINFO_DIRS` |
+| the names in the manifest's `[env]` table | as set with `add --env` or `perms --set-env`; never one of the names above, except `TERM` and `TERMINFO_DIRS` |

@@ -12,6 +12,7 @@ nothing is downloaded, and their names, sources and icons are inventions), and w
 
 import atexit
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -31,7 +32,7 @@ README = ("apps-light", "apps-dark", "add-light", "permissions-dark")
 
 
 def demo_icon(icons, colours, kind):
-    """A made-up 256 px icon: a rounded square with a simple mark, as `desktop` would have installed it."""
+    """A made-up 256 px icon: a rounded square with a simple mark, as `add` would have kept it beside the app."""
     back, mark = colours
     c = icons.Canvas(256, 256)
     c.paint(icons.rounded_rect(12, 12, 244, 244, 56), back)
@@ -53,7 +54,9 @@ def setup(base):
     os.environ.update(HOME=str(base), APPJAIL_DATA_DIR=str(base / ".local/share/appjail"),
                       APPJAIL_CONFIG_DIR=str(base / ".config/appjail"), XDG_DATA_HOME=str(base / ".local/share"), DISPLAY=DISPLAY)
     sys.path[:0] = [str(HERE.parent), str(HERE.parent / "src")]
-    from appjail import github, history
+    from datetime import UTC, datetime
+
+    from appjail import desktop, github, history, updater
     from appjail.gui import icons
     from tests.helpers import FAKE_APPIMAGE, SHA, FakeClient, Harness, info
 
@@ -70,9 +73,9 @@ def setup(base):
                                            (github.Asset(filename, len(FAKE_APPIMAGE), SHA, url),)))
         h.add(client=client, extra=["--name", name, *grants], source=repo)
         if colours:
-            target = base / f".local/share/icons/hicolor/256x256/apps/appjail-{name}.png"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(demo_icon(icons, colours, name))
+            desktop.private_icon(name).write_bytes(demo_icon(icons, colours, name))
+    # one app with a newer release seen by `update` and waiting out its quarantine: the list shows its dot
+    updater.note_seen("sketchbook", "demo", "v1.9.0", datetime(2026, 11, 20, 9, 0, tzinfo=UTC))
 
 
 def screenshot(path, box):
@@ -97,7 +100,9 @@ def main(out, size="1280x800", wanted=None):
     xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", f"{size}x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     atexit.register(xvfb.terminate)
     time.sleep(1)
-    setup(Path(tempfile.mkdtemp(prefix="home-", dir=Path.home())))  # not under /tmp: appjail refuses to grant a directory there
+    home = Path(tempfile.mkdtemp(prefix="home-", dir=Path.home()))  # not under /tmp: appjail refuses to grant a directory there
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    setup(home)
     import tkinter as tk
 
     from appjail.gui import app, dialogs, files

@@ -57,9 +57,11 @@ def card(name):
 
 
 def icon_key(name):
-    """(path, size, mtime) of the app's installed icon, the largest one, or None: it changes when the icon does."""
+    """(path, size, mtime) of the app's icon, or None: it changes when the icon does. appjail's private copy (made at
+    `add` and `update`, with or without a menu entry), else the largest one the menu entry installed."""
     try:
-        files = [(f.stat(), f) for f in desktop.icon_files(name)]
+        own = desktop.private_icon(name)
+        files = [(own.stat(), own)] if own.is_file() else [(f.stat(), f) for f in desktop.icon_files(name)]
     except OSError:
         return None
     if not files:
@@ -113,6 +115,11 @@ def rows():
             note = (f"channel {m.channel}; " + note).rstrip("; ")
         result.append(tuple(textsafe.clean(str(v), 120) for v in (name, m.version, m.source, m.evidence_tier, summary, note)))
     return result
+
+
+def updates_seen(names):
+    """The apps for which the last `update` saw a newer release it has not installed yet (no network here)."""
+    return {name for name in names if updater.load_pending(name)}
 
 
 def portal_grants(name, host_env=None):

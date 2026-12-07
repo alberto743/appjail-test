@@ -47,6 +47,9 @@ def test_pip_install_provides_the_appjail_command(tmp_path):
     # the download jail binds this file by its path in the package: it must be installed next to the code
     out = run(str(python), "-I", "-c", "import appjail.jail as j; print(j.FETCHER, j.FETCHER.is_file())", cwd=tmp_path)
     assert out.split()[-1] == "True" and str(venv) in out
+    # the window's images drawn ahead of time travel inside the package, and are current for its icons.py
+    out = run(str(python), "-I", "-c", "from appjail.gui import drawn; print(bool(drawn._open()))", cwd=tmp_path)
+    assert out.strip() == "True"
     assert run(str(appjail), "version", env=env, cwd=tmp_path).strip() == f"appjail {VERSION}"
     assert run(str(appjail), "--version", env=env, cwd=tmp_path).strip() == f"appjail {VERSION}"
     # the window's own menu entry: the command is installed, and the icon travels inside the package
@@ -76,7 +79,9 @@ def test_sdist_is_small_and_installs_on_its_own(tmp_path):
     top = {n.split("/")[0] for n in names}
     assert {"src", "LICENSES", "README.md", "pyproject.toml"} <= top
     assert not top & {"tests", "DESIGN.md", "DECISIONS.md", "CLAUDE.md", "vm", "bin", ".github"}, top
-    assert sdist.stat().st_size < 200_000  # source and docs only (about 150 kB): a stray vm/ image or a test fixture would blow far past this
+    # source, docs and the window's images drawn ahead of time (about 520 kB, gui/drawn.zip about 330 kB of it): a stray
+    # vm/ image or a test fixture would blow far past this
+    assert sdist.stat().st_size < 700_000
     # the tarball alone is enough to build and install the command
     fresh = tmp_path / "fresh"
     run(sys.executable, "-m", "venv", str(fresh))
