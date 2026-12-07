@@ -10,6 +10,7 @@
 | `run` refuses an app, saying a `dbus_filter` entry "is owned by the same process as" a refused name | The granted name's process also serves a name that controls the desktop, and a grant reaches the whole process. Remove the entry: `perms APP --rm-dbus NAME`. Notifications, the secret service, media players and the tray watcher are confined and never refused this way. See [D-Bus and portals](dbus.md). |
 | An app exits at once with status 0 and no window | Its launcher starts the real app in the background and exits. `perms APP --allow linger`, or the app's own wait option (`appjail run vscodium -- --wait`). |
 | An app with `network` is refused, naming `passt` | Install `passt`. |
+| `add`, `update` or `index` fails saying a step needs a private network and `passt` is missing | Install `passt`. Only if you cannot, `APPJAIL_ALLOW_HOST_NETWORK=1 appjail ...` lets that command's download jail share the host network, with a warning. |
 | An app with `network_host` is refused, naming Landlock | The kernel lacks Landlock ABI 6 (Linux 6.12). Use `network` instead. |
 | No sound | `perms APP --allow audio`. If a warning says the private audio graph is unavailable, install the PipeWire packages listed in [Getting started](getting-started.md). |
 | `no asset in TAG matches 'PATTERN'` | The publisher renamed the release's files. Pick the right one from the list shown and run `update APP --pattern 'NEW-*-PATTERN.AppImage'` ([Updates](updates.md#when-the-release-file-was-renamed)). |
@@ -23,6 +24,8 @@
 | A grant is refused as a sensitive path | It holds credentials, is too broad, or would let the app change things outside the jail. Grant a narrower path. See [Files and folders](files.md#what-cannot-be-granted). |
 | An app looks different from your other apps | See [Appearance](appearance.md). |
 | `the manifest of APP was changed outside appjail` | Something other than appjail edited `~/.config/appjail/apps/APP.toml`. Check `appjail history APP` and the directory's git log. |
+| `APP is running; close it, then try again` | `remove`, `reset` and an update of the app wait until it is closed. With `linger`, every process of the app counts. |
+| `another appjail command is working on APP` | Another command is adding, updating, extracting or removing that app, and did not finish within a minute (a large app can take longer to extract). Run the command again when it has finished. |
 | `refusing to run`: the stored AppImage does not match the pinned sha256 | The file on disk was changed. Remove and add the app again from its source. |
 
 ## Reporting a problem

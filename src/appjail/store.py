@@ -5,11 +5,13 @@
 and icons the user asks for, and short-lived files in the runtime directory and the temporary directory."""
 
 import contextlib
+import fcntl
 import hashlib
 import os
 import secrets
 import shutil
 import stat
+import time
 from pathlib import Path
 
 
@@ -41,6 +43,70 @@ def appimage_path(name):
 
 def manifest_path(name):
     return config_dir() / "apps" / f"{name}.toml"
+
+
+LOCK_TIMEOUT = 60.0  # seconds a command waits for another one working on the same app
+
+
+class StoreBusy(OSError):
+    """Another appjail command is working on the same app."""
+
+
+def lock_path(name):
+    return data_dir() / "locks" / f"{name}.lock"
+
+
+def run_lock_path(name):
+    return data_dir() / "locks" / f"{name}.run"
+
+
+def _open_lock(path):
+    make_private(path.parent)
+    return os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+
+
+@contextlib.contextmanager
+def app_lock(name):
+    """Exclusive lock on one app while its files are changed or its tree is extracted and prepared (flock: the kernel
+    releases it if the process dies, so there is no stale lock). Never held while an app runs or while a download is in
+    progress, but an extraction can take minutes. Waits up to LOCK_TIMEOUT, then raises StoreBusy."""
+    fd = _open_lock(lock_path(name))
+    try:
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise StoreBusy(f"another appjail command is working on '{name}'; try again when it has finished") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def running(name):
+    """Shared lock that every launch of the app holds while the app runs, so that remove and reset can refuse. Take it
+    under app_lock: refuse_if_running checks under app_lock too, so no launch can start between its check and the change."""
+    fd = _open_lock(run_lock_path(name))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
+def refuse_if_running(name):
+    """Raise StoreBusy while a launch of the app holds `running`. Call it under app_lock."""
+    fd = _open_lock(run_lock_path(name))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise StoreBusy(f"'{name}' is running; close it, then try again") from None
+    finally:
+        os.close(fd)
 
 
 def staging_root():
@@ -91,16 +157,39 @@ def staging(prefix=""):
         remove_tree(stage)
 
 
-def remove_tree(path):
-    """Delete a tree that may contain read-only directories. Never follows symlinks."""
+def _open_up(path):
+    """Make one directory listable and writable by its owner; True when that worked. Never follows a symlink."""
+    try:
+        if stat.S_ISDIR(os.lstat(path).st_mode):
+            os.chmod(path, 0o700)
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def remove_tree(path, strict=False):
+    """Delete a tree that may contain read-only or unreadable directories (an app can make them in its home).
+    Never follows symlinks. With strict, raise OSError when anything is left; otherwise leftovers are ignored
+    (cleanup of scratch space)."""
     path = str(path)
-    for dirpath, _, _ in os.walk(path, followlinks=False):
-        try:
-            if stat.S_ISDIR(os.lstat(dirpath).st_mode):
-                os.chmod(dirpath, 0o700)
-        except OSError:
-            pass
+    opened = set()
+    while True:
+        unreadable = []
+        for dirpath, _, _ in os.walk(path, onerror=unreadable.append, followlinks=False):
+            _open_up(dirpath)
+        # a directory that could not be listed is opened up and the walk repeated, one level deeper each time;
+        # stop when a pass opens nothing new (so a directory that stays unreadable cannot loop forever)
+        new = [e.filename for e in unreadable if e.filename and e.filename not in opened]
+        opened.update(new)
+        progress = False
+        for p in new:
+            progress = _open_up(p) or progress
+        if not progress:
+            break
     shutil.rmtree(path, ignore_errors=True)
+    if strict and os.path.lexists(path):
+        raise OSError(f"could not remove all of {path}; fix its permissions or delete it by hand")
 
 
 def root_path(name):

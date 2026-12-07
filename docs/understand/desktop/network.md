@@ -26,14 +26,15 @@ can reach them, and the abstract unix sockets of your session, such as the X ser
 - **`network_host`** (it implies `network`): the app shares your network namespace, for apps that need local services.
   Your abstract unix sockets are then reachable by name, so [Landlock](../isolation/landlock.md) refuses connections to
   those created outside the jail; without Landlock (Linux 6.12) this permission is refused.
-- **The download jails** use the same `pasta` namespace. Without `pasta` they use the host network, with a warning, which
-  is why `passt` is listed among the packages to install.
+- **The download jails** use the same `pasta` namespace. Without `pasta` they are refused, since they would share the
+  host network; `APPJAIL_ALLOW_HOST_NETWORK=1` accepts that for one command, with a warning on each command that does it.
 
 ## Connections
 
 - `pasta` closes inherited file descriptors and runs its command as root of a user namespace, which is why the seccomp
-  filter, the granted paths and the user ids are handed over inside it ([the filesystem view](../isolation/filesystem.md#grants-are-bound-by-descriptor)),
-  and why a lifeline ends the jail if appjail is killed ([process lifetime](../isolation/lifetime.md)).
+  filter, the granted paths and the user ids are handed over inside it ([the filesystem
+  view](../isolation/filesystem.md#grants-are-bound-by-descriptor)), and why a lifeline ends the jail if appjail is
+  killed ([process lifetime](../isolation/lifetime.md)).
 - Decision: [Network through pasta](../../decisions/desktop/network.md).
 
 ## Limits

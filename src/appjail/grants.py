@@ -94,9 +94,14 @@ ENV_MAX_VALUE = 1024
 ENV_REFUSED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "XDG_RUNTIME_DIR", "APPDIR", "APPIMAGE_EXTRACT_AND_RUN",
                "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "GDK_BACKEND", "QT_QPA_PLATFORM", "MOZ_ENABLE_WAYLAND",
                "ELECTRON_OZONE_PLATFORM_HINT", "SDL_VIDEODRIVER", "DBUS_SESSION_BUS_ADDRESS", "PULSE_SERVER", "GTK_USE_PORTAL")
-# Names that make the dynamic loader or an interpreter load code of the caller's choosing.
-ENV_REFUSED_HOOKS = ("BASH_ENV", "ENV", "NODE_OPTIONS")
-ENV_REFUSED_PREFIXES = ("LD_", "PYTHON", "PERL5")
+# Common names that make the dynamic loader, an interpreter, a toolkit or a graphics stack load code from a path of the
+# caller's choosing. Not exhaustive: a guard against a mistake, not a boundary (the app can set them for itself).
+ENV_REFUSED_HOOKS = ("BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE", "JAVA_TOOL_OPTIONS",
+                     "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GTK_MODULES", "GTK3_MODULES", "GTK_PATH", "GIO_EXTRA_MODULES",
+                     "GIO_MODULE_DIR", "GDK_PIXBUF_MODULE_FILE", "GDK_PIXBUF_MODULEDIR", "QT_PLUGIN_PATH",
+                     "QT_QPA_PLATFORM_PLUGIN_PATH", "LIBGL_DRIVERS_PATH", "GBM_BACKENDS_PATH",
+                     "__EGL_VENDOR_LIBRARY_FILENAMES", "__EGL_VENDOR_LIBRARY_DIRS", "GCONV_PATH")
+ENV_REFUSED_PREFIXES = ("LD_", "PYTHON", "PERL", "RUBY", "LUA_", "GST_PLUGIN", "VK_")
 
 
 def check_env(key, value):
@@ -149,7 +154,10 @@ PERSIST_HOME_DIRS = (".local/bin", ".config/autostart", ".config/systemd", ".con
                      ".profile.d", ".config/plasma-workspace", ".config/Code", ".config/nvim", ".config/zsh",
                      ".local/lib", ".local/share/thumbnailers", ".local/share/kio/servicemenus",
                      ".local/share/kservices5", ".local/share/nautilus/scripts", ".local/share/nemo/actions",
-                     ".local/share/nemo/scripts", ".local/share/icons", ".icons")
+                     ".local/share/nemo/scripts", ".local/share/icons", ".icons",
+                     # read by a host program every time it starts: cargo's binaries on PATH, vim and emacs plugins and
+                     # configuration (they run code), tmux's configuration (it runs commands)
+                     ".cargo/bin", ".vim", ".emacs.d", ".config/tmux")
 # Writable access would let the app change what the desktop's own apps show or decode outside the jail: GTK settings
 # and style sheets (gtk.css, applied to every GTK app of the user), KDE and Qt style settings, themes, fonts (parsed by the host's font loaders)
 # and the fontconfig configuration. Not code, but a way to spoof the interface of other apps or reach a parser outside
@@ -160,7 +168,7 @@ APPEARANCE_HOME_DIRS = (".config/gtk-2.0", ".gtkrc-2.0", ".config/gtk-3.0", ".co
 # Single files that run code outside the jail at login or shell start; never granted read-write.
 PERSIST_HOME_FILES = (".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile",
                       ".zlogin", ".xprofile", ".xinitrc", ".xsession", ".xsessionrc", ".pam_environment", ".gitconfig", ".npmrc",
-                      ".pypirc", ".netrc", ".vimrc", ".config/git/config")
+                      ".pypirc", ".netrc", ".vimrc", ".config/git/config", ".tmux.conf", ".emacs", ".inputrc")
 # System trees that are never user data; the jail provides its own /dev, /proc, /run and /etc.
 SYSTEM_PATHS = ("/etc", "/dev", "/proc", "/sys", "/run", "/boot", "/root", "/usr", "/bin", "/sbin", "/lib", "/lib32",
                 "/lib64")
@@ -208,8 +216,9 @@ def sensitive_reason(path, mode, media_user=None):
             if rel == d:
                 return f"~/{d} is too broad: it contains the data of every other application"
         if mode == "rw":
-            if rel in PERSIST_HOME_FILES:
-                return f"write access to ~/{rel} could plant code that runs outside the jail (login, shell or tool startup)"
+            for f in PERSIST_HOME_FILES:  # the file itself, or a directory that holds it (~/.config/git for git's config)
+                if rel == f or (rel and _within(f, rel)):
+                    return f"write access to ~/{rel} could plant code that runs outside the jail (login, shell or tool startup)"
             for d in PERSIST_HOME_DIRS:
                 if _within(rel, d) or (rel and _within(d, rel)):
                     return f"write access to ~/{rel} could plant code that runs outside the jail (login, shell or desktop startup)"
