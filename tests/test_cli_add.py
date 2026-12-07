@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from appjail import appimage, cli, cmd_add, github, manifest, store
+from appjail import appimage, cli, cmd_add, github, manifest, runtimejail, store
 from appjail.cli import Abort
 
 from .helpers import (
@@ -32,7 +32,7 @@ def test_success_with_digest(h):
     assert store.appimage_path("app").stat().st_mode & 0o777 == 0o600
     assert h.downloads[0][0] == asset().url
     assert list(store.staging_root().iterdir()) == []
-    assert "attestation: present, cannot be verified" in console.text
+    assert "present, cannot be verified" in console.text
 
 
 def test_extraction_runs_on_the_staged_file_and_marks_source_hash(h):
@@ -47,11 +47,11 @@ def test_extraction_runs_on_the_staged_file_and_marks_source_hash(h):
 def test_default_permissions_are_minimal(h):
     h.add()
     p = manifest.load(store.manifest_path("app")).permissions
-    assert (p.network, p.audio, p.gpu, p.portals, p.display, p.dirs) == (False, True, True, False, "wayland", ())
+    assert (p.network, p.audio, p.gpu, p.portals, p.display, p.dirs) == (False, False, False, False, "wayland", ())
 
 
 def test_permission_flags(h):
-    h.add(extra=["--allow", "network", "--no-audio", "--display", "xwayland"])
+    h.add(extra=["--allow", "network", "--allow", "gpu", "--display", "xwayland"])
     p = manifest.load(store.manifest_path("app")).permissions
     assert (p.network, p.audio, p.gpu, p.display) == (True, False, True, "xwayland")
 
@@ -214,7 +214,7 @@ def test_terminal_escapes_in_api_text_are_neutralised():
     with mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(a))):
         console.out("evil \x1b]0;pwn\x07 text")
         console.warn("a\x1b[2Jb")
-    assert out == ["evil  text", "WARNING: ab"]
+    assert out == ["evil  text", "! warning: ab"]
 
 
 @pytest.mark.parametrize("repo,name", [("My_App.v2", "my_app.v2"), ("App Name!", "app-name-"), ("___", "")])
@@ -231,10 +231,57 @@ def test_main_rejects_bad_source(h):
 def test_files_from_args_makes_absolute_paths_and_keeps_the_mode(tmp_path):
     (tmp_path / "a.txt").write_text("x")
     assert cli.files_from_args(["a.txt", "a.txt:rw", "a.txt:ro"], cwd=tmp_path) == (
-        str(tmp_path / "a.txt"), f"{tmp_path / 'a.txt'}:rw", str(tmp_path / "a.txt"))
+        f"{tmp_path / 'a.txt'}:ro", f"{tmp_path / 'a.txt'}:rw", f"{tmp_path / 'a.txt'}:ro")
+
+
+def test_a_read_only_file_named_like_a_mode_suffix_stays_that_file_and_read_only(tmp_path):
+    (tmp_path / "x").write_text("plain")
+    (tmp_path / "x:rw").write_text("odd")
+    (entry,) = cli.files_from_args(["x:rw:ro"], cwd=tmp_path)
+    assert entry == f"{tmp_path / 'x:rw'}:ro"
+    with runtimejail.Grants((), [entry], tmp_path / "nohome") as opened:
+        item = opened.items[0]
+        assert (item.real, item.dest, item.rw) == (str((tmp_path / "x:rw").resolve()), str((tmp_path / "x:rw").resolve()), False)
 
 
 @pytest.mark.parametrize("spec", ["missing.txt", "."])
 def test_files_from_args_rejects_non_files(tmp_path, spec):
     with pytest.raises(cli.Abort, match="not a regular file"):
         cli.files_from_args([spec], cwd=tmp_path)
+
+
+def test_audio_and_gpu_are_granted_only_when_asked(h):
+    h.add(extra=["--allow", "audio", "--allow", "gpu"])
+    p = manifest.load(store.manifest_path("app")).permissions
+    assert (p.audio, p.gpu) == (True, True)
+
+
+def test_a_failed_attestation_lookup_keeps_the_download_at_its_base_tier(h):
+    class Unreachable(FakeClient):
+        def has_attestation(self, source, sha):
+            raise github.GitHubError("cannot reach GitHub: timed out")
+
+        def attestation_bundles(self, source, sha):
+            raise github.GitHubError("cannot reach GitHub: timed out")
+
+    console = h.add(client=Unreachable())
+    assert manifest.load(store.manifest_path("app")).evidence_tier == 3
+    assert "lookup failed" in console.text and "attestation not counted" in console.text
+
+
+def test_a_bad_display_size_is_refused_before_any_download(h):
+    with pytest.raises(Abort, match="--display-size must be WIDTHxHEIGHT"):
+        h.add(extra=["--display", "xwayland-rootful", "--display-size", "foo"])
+    assert h.downloads == []
+    h.assert_nothing_installed()
+
+
+def test_no_audio_and_no_gpu_options_are_gone(h):
+    with pytest.raises(SystemExit):
+        h.add(extra=["--no-audio"])
+
+
+def test_display_none_is_accepted_and_has_no_window(h):
+    h.add(extra=["--display", "none"])
+    p = manifest.load(store.manifest_path("app")).permissions
+    assert p.display == "none" and not p.windowed and not p.xwayland

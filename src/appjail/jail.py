@@ -15,10 +15,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
-from . import manifest, store
+from . import manifest, seccomp, store
+from .errors import JailError, RunError
 from .textsafe import clean
 
 FETCHER = Path(__file__).with_name("fetcher.py")
@@ -28,16 +30,8 @@ ETC_DIRS = ("/etc/ssl", "/etc/ca-certificates")
 SAFE_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-class JailError(Exception):
-    pass
-
-
-class RunError(Exception):
-    pass
-
-
 class OutputTooLarge(JailError):
-    """The watched output directory outgrew its limits and the jailed command was killed."""
+    """The watched output directory or an output stream outgrew its limits and the jailed command was killed."""
 
 
 # pasta answers DNS sent to PASTA_DNS inside the namespace by asking the host's resolver, so the jail never needs the
@@ -45,7 +39,16 @@ class OutputTooLarge(JailError):
 PASTA_DNS = "169.254.1.53"
 PASTA_ARGS = ("--config-net", "--quiet", "--no-map-gw", "--dns-forward", PASTA_DNS,
               "-t", "none", "-u", "none", "-T", "none", "-U", "none")
+NO_PASTA = "pasta (package passt) is not installed: network jails share the host network, including services on localhost"
 _warned_no_pasta = False
+_warn = None  # the running command's console.warn (see warn_with)
+
+
+def warn_with(warn):
+    """Send this module's warnings to `warn`, the console of the command that starts now (None: to stderr), which is
+    told again even if an earlier command in this process was told already: the jails run too deep to be handed one."""
+    global _warn, _warned_no_pasta
+    _warn, _warned_no_pasta = warn, False
 
 
 def find_pasta():
@@ -73,8 +76,10 @@ def net_wrap(argv, required=False, fd_files=None, lifeline=None):
     if pasta is None:
         if not _warned_no_pasta:
             _warned_no_pasta = True
-            print("Warning: pasta (package passt) is not installed: network jails share the host network, "
-                  "including services on localhost.", file=sys.stderr)
+            if _warn:
+                _warn(NO_PASTA)
+            else:
+                print(f"! warning: {NO_PASTA}", file=sys.stderr)
         return argv
     if not fd_files and not lifeline:
         return [pasta, *PASTA_ARGS, "--", *argv]
@@ -147,7 +152,7 @@ def _pasta_resolv_conf():
     text = f"nameserver {PASTA_DNS}\n"
     if not path.is_file() or path.read_text() != text:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        store.atomic_write(path, text)
     return path
 
 
@@ -162,8 +167,7 @@ def etc_args(private_net=False):
             args += ["--ro-bind", d, d]
     if private_net and find_pasta():
         args += ["--ro-bind", str(_pasta_resolv_conf()), "/etc/resolv.conf"]
-    # resolv.conf is usually a symlink into /run; bind its content, not the link.
-    elif os.path.exists("/etc/resolv.conf"):
+    elif os.path.exists("/etc/resolv.conf"):  # usually a symlink into /run: bind its content, not the link
         args += ["--ro-bind", os.path.realpath("/etc/resolv.conf"), "/etc/resolv.conf"]
     return args
 
@@ -203,50 +207,91 @@ def tree_usage(path):
     return total, count
 
 
-def supervise(argv, timeout=1800, watch=None, env=None, pass_fds=()):
-    """Run argv; kill it when the timeout passes or the watched tree outgrows its limits.
+OUTPUT_KEEP = 16 * 1024  # bytes kept from the start and from the end of each output stream
+OUTPUT_CAP = 64 * 1024 * 1024  # a stream longer than this kills the jailed command
 
-    watch is (directory, max_bytes, max_entries). Returns CompletedProcess (text, captured).
+
+class _Capture(threading.Thread):
+    """Drains a pipe, keeping only its first and last `keep` bytes, and counts the rest."""
+
+    def __init__(self, pipe, keep):
+        super().__init__(daemon=True)
+        self.pipe, self.keep, self.head, self.tail, self.total = pipe, keep, b"", b"", 0
+
+    def run(self):
+        with self.pipe:
+            while chunk := self.pipe.read1(65536):
+                self.total += len(chunk)
+                room = self.keep - len(self.head)
+                if room > 0:
+                    self.head += chunk[:room]
+                    chunk = chunk[room:]
+                self.tail = (self.tail + chunk)[-self.keep:]
+
+    def text(self):
+        omitted = self.total - len(self.head) - len(self.tail)
+        mid = f"\n[... {omitted} bytes omitted ...]\n".encode() if omitted > 0 else b""
+        return (self.head + mid + self.tail).decode("utf-8", errors="replace")
+
+
+def supervise(argv, timeout=1800, watch=None, env=None, pass_fds=(), max_output=OUTPUT_CAP, keep=OUTPUT_KEEP):
+    """Run argv; kill it when the timeout passes, the watched tree outgrows its limits or an output stream passes max_output.
+
+    watch is (directory, max_bytes, max_entries). Returns CompletedProcess (text, captured: the first and last
+    keep bytes of each stream, decoded with replacement characters).
     """
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, env=env or {"PATH": "/usr/bin:/bin"}, start_new_session=True,
-                            pass_fds=pass_fds)
+                            env=env or {"PATH": "/usr/bin:/bin"}, start_new_session=True, pass_fds=pass_fds)
+    captures = (_Capture(proc.stdout, keep), _Capture(proc.stderr, keep))
+    for c in captures:
+        c.start()
     deadline = time.monotonic() + timeout
     reason = None
-    while reason is None:
-        try:
-            out, err = proc.communicate(timeout=0.25)
-            break
-        except subprocess.TimeoutExpired:
-            pass
-        if time.monotonic() > deadline:
-            reason = "timed out"
-        elif watch:
-            used, entries = tree_usage(watch[0])
-            if used > watch[1] or entries > watch[2]:
+    try:
+        while reason is None:
+            try:
+                proc.wait(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if time.monotonic() > deadline:
+                reason = "timed out"
+            elif any(c.total > max_output for c in captures):
                 reason = "output too large"
+            elif watch:
+                used, entries = tree_usage(watch[0])
+                if used > watch[1] or entries > watch[2]:
+                    reason = "output too large"
+    except BaseException:
+        reason = "interrupted"
+        raise
+    finally:
+        if reason:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        for c in captures:
+            c.join(timeout=5)
+    if reason is None and any(c.total > max_output for c in captures):
+        reason = "output too large"
     if reason:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
         raise (OutputTooLarge if reason == "output too large" else JailError)(f"jailed command aborted: {reason}")
-    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+    return subprocess.CompletedProcess(argv, proc.returncode, captures[0].text(), captures[1].text())
 
 
-HELPER_SECCOMP_FD = 9  # behind pasta the filter is opened inside its namespace (see net_wrap: one digit only)
+PASTA_SECCOMP_FD = 9  # behind pasta the filter is opened inside its namespace (see net_wrap: one digit only)
 
 
 def run(args, timeout=1800, watch=None):
     """Run bwrap with a minimal host environment and the seccomp filter of the app jail (without the userns grant)."""
-    from . import seccomp  # seccomp imports this module for RunError
     if "--share-net" in args and find_pasta():
         # pasta closes inherited descriptors: the filter reaches bwrap through a private file instead
         fd, path = tempfile.mkstemp(prefix="appjail-seccomp-")
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(seccomp.program(False))
-            argv = net_wrap([find_bwrap(), "--seccomp", str(HELPER_SECCOMP_FD), *args],
-                            fd_files={HELPER_SECCOMP_FD: path})
+            argv = net_wrap([find_bwrap(), "--seccomp", str(PASTA_SECCOMP_FD), *args],
+                            fd_files={PASTA_SECCOMP_FD: path})
             return supervise(argv, timeout=timeout, watch=watch)
         finally:
             os.unlink(path)

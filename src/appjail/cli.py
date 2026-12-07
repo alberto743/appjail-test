@@ -28,6 +28,7 @@ from .cmd_open import cmd_open
 from .cmd_portals import cmd_portals
 from .cmd_update import cmd_update
 from .console import Abort, Console
+from .errors import JailError, RunError
 from .permargs import PERMISSION_FLAGS, dirs_from_args, files_from_args
 
 
@@ -52,6 +53,16 @@ def version_string():
         return "unknown"
 
 
+def positive_int(text):
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive number")
+    return value
+
+
 def build_parser():
     p = _HelpOnErrorParser(prog="appjail", description="Sandboxed AppImage manager")
     p.add_argument("--version", action="version", version=f"appjail {version_string()}")
@@ -73,11 +84,10 @@ def build_parser():
                      help="let the app own this session-bus name (MPRIS player, single-instance name); repeatable")
     add.add_argument("--portal", action="append", default=[], metavar="NAME",
                      help="also allow this privileged portal interface (needs --allow portals); repeatable")
-    add.add_argument("--allow", action="append", default=[], choices=[f for f in PERMISSION_FLAGS if f not in ("audio", "gpu")],
-                     help="grant a permission (repeatable); audio and gpu are on by default")
-    add.add_argument("--no-audio", action="store_true", help="do not grant audio")
-    add.add_argument("--no-gpu", action="store_true", help="do not grant GPU access")
-    add.add_argument("--display", choices=manifest.DISPLAYS, default="wayland")
+    add.add_argument("--allow", action="append", default=[], choices=PERMISSION_FLAGS,
+                     help="grant a permission (repeatable); everything is denied unless granted")
+    add.add_argument("--display", choices=manifest.DISPLAYS, default="wayland",
+                     help="wayland (default), xwayland or xwayland-rootful for X11-only apps, none for an app with no window")
     add.add_argument("--display-size", default=manifest.DEFAULT_DISPLAY_SIZE, metavar="WxH",
                      help="with --display xwayland-rootful: the size of its window (default %(default)s)")
     add.add_argument("--desktop", action="store_true", help="also create a menu entry that starts the app through appjail")
@@ -87,14 +97,15 @@ def build_parser():
     add.add_argument("--rw", action="store_true", help="with --desktop: opened files are writable (default: read-only)")
     search = sub.add_parser("search", help="search the local index (suggestions only, never installs)")
     search.add_argument("keywords", nargs="+")
-    search.add_argument("--limit", type=int, default=20, help="maximum results (default 20)")
+    search.add_argument("--limit", type=positive_int, default=20, help="maximum results (default 20)")
     search.add_argument("--all", action="store_true", help="show every match")
+    search.add_argument("--json", action="store_true", help="print the result as JSON")
     idx = sub.add_parser("index", help="manage the catalogs `search` reads (the built-in appjail-db list and any you add)")
     isub = idx.add_subparsers(dest="index_command", required=True)
     upd = isub.add_parser("update", help="refresh the catalogs, review the changes, then accept them")
     upd.add_argument("name", nargs="?", help="one source (default: every source)")
     upd.add_argument("--commit", default="HEAD", help="appjail-db only: fetch this appjail-db commit (40 hex digits) instead of the latest")
-    iadd = isub.add_parser("add", help="add a catalog in the appjail-catalog format (see the README, Search)")
+    iadd = isub.add_parser("add", help="add a catalog in the appjail-catalog format (see the README, Searching)")
     iadd.add_argument("name", help="a short name for the source")
     where = iadd.add_mutually_exclusive_group(required=True)
     where.add_argument("--url", help="an https URL serving the catalog")
@@ -103,17 +114,20 @@ def build_parser():
     irm.add_argument("name")
     irb = isub.add_parser("rollback", help="go back to the previous catalog of a source")
     irb.add_argument("name", nargs="?", help="default: appjail-db")
-    isub.add_parser("status", help="list the sources and their catalogs")
+    ist = isub.add_parser("status", help="list the sources and their catalogs")
+    ist.add_argument("--json", action="store_true", help="print the sources as JSON")
     upd_app = sub.add_parser("update", help="check for a newer release and install it after review and quarantine")
     upd_app.add_argument("app", nargs="?", help="app name (default: every installed app)")
     upd_app.add_argument("--prerelease", action="store_true", help="follow pre-releases for this run (see --channel to make it permanent)")
-    upd_app.add_argument("--channel", choices=manifest.CHANNELS, help="set which releases this app follows from now on: stable, prerelease, or pinned (never updated)")
+    upd_app.add_argument("--channel", choices=manifest.CHANNELS, help="GitHub apps: set which releases this app follows from now on: stable, prerelease, or pinned (never updated)")
     upd_app.add_argument("--quarantine", type=int, default=updater.DEFAULT_QUARANTINE_DAYS, metavar="DAYS",
                          help="days a new release must wait after it was first seen (default %(default)s; 0 = none)")
     upd_app.add_argument("--file", metavar="PATH", help="an app installed from a file: replace it with this AppImage")
     upd_app.add_argument("--sha256", metavar="HEX", help="url/file apps: the hash the publisher gives for the new content (keeps or earns tier 4)")
     upd_app.add_argument("--verify", action="store_true", help="url apps: at the end of the quarantine download the file again and compare it with the candidate")
-    sub.add_parser("list", help="list installed apps")
+    lst = sub.add_parser("list", help="list installed apps")
+    lst.add_argument("-l", "--long", action="store_true", help="also show what each app is granted")
+    lst.add_argument("--json", action="store_true", help="print the apps, with their permissions, as JSON")
     dsk = sub.add_parser("desktop", help="create, refresh or remove the menu entry of an app")
     dsk.add_argument("app", nargs="?")
     dsk.add_argument("--mime", action="append", default=[], metavar="TYPE", help="offer the app for this file type (repeatable)")
@@ -135,7 +149,7 @@ def build_parser():
     tinst.add_argument("tool", choices=sorted(tools.TOOLS))
     hist = sub.add_parser("history", help="show the recorded changes to the manifests")
     hist.add_argument("app", nargs="?")
-    hist.add_argument("--limit", type=int, default=20)
+    hist.add_argument("--limit", type=positive_int, default=20)
     rm = sub.add_parser("remove", help="delete an app, including its private home")
     rm.add_argument("app")
     rm.add_argument("--yes", action="store_true", help="do not ask for confirmation")
@@ -163,20 +177,28 @@ def build_parser():
     run.add_argument("name")
     run.add_argument("--dir", action="append", default=[], metavar="PATH[:ro|:rw]",
                      help="grant this directory for this run only (manifest unchanged); repeatable")
-    run.add_argument("--file", action="append", default=[], metavar="PATH[:rw]",
-                     help="bind just this file for this run (read-only unless :rw) and pass its in-jail path to the app; repeatable")
+    run.add_argument("--file", action="append", default=[], metavar="PATH[:ro|:rw]",
+                     help="bind just this file for this run (read-only unless :rw) and pass its in-jail path to the app; "
+                          "repeatable. To name a file that ends in :rw or :ro, add the mode yourself (x:rw:ro)")
     return p
 
 
 def _add(args, client, console, app_args):
+    """An option that does not apply to the chosen source is refused, never ignored."""
+    if not args.desktop and (args.mime or args.mime_all or args.rw):
+        raise Abort("--mime, --mime-all and --rw need --desktop")
     if args.file or args.url:
         if args.source or (args.file and args.url):
             raise Abort("give either a GitHub owner/repo, --file PATH or --url URL")
+        if args.tag or args.prerelease:
+            raise Abort("--tag and --prerelease apply to a GitHub release only")
+        if args.file and args.max_size is not None:
+            raise Abort("--max-size applies to --url only")
         (cmd_add_file if args.file else cmd_add_url)(args, console)
         return
     if not args.source or not manifest.REPO_RE.fullmatch(args.source):
         raise Abort("source must be a GitHub owner/repo (or use --file / --url)")
-    if args.sha256 or args.max_size:
+    if args.sha256 or args.max_size is not None:
         raise Abort("--sha256 and --max-size apply to --file / --url only")
     cmd_add(args, client or github.Client(), console)
 
@@ -186,11 +208,11 @@ def _index(args, client, console, app_args):
             "add": lambda: cmd_index_add(args, console),
             "remove": lambda: cmd_index_remove(args, console),
             "rollback": lambda: cmd_index_rollback(args, console),
-            "status": lambda: cmd_index_status(console)}[args.index_command]()
+            "status": lambda: cmd_index_status(console, args.json)}[args.index_command]()
 
 
 def _run(args, client, console, app_args):
-    return runner.launch(args.name, app_args, say=console.out, extra_dirs=dirs_from_args(args.dir),
+    return runner.launch(args.name, app_args, say=console.out, warn=console.warn, extra_dirs=dirs_from_args(args.dir),
                          extra_files=files_from_args(args.file))
 
 
@@ -200,7 +222,7 @@ COMMANDS = {
     "index": _index,
     "search": lambda args, client, console, app_args: cmd_search(args, console),
     "update": lambda args, client, console, app_args: cmd_update(args, client or github.Client(), console),
-    "list": lambda args, client, console, app_args: cmd_list(console),
+    "list": lambda args, client, console, app_args: cmd_list(console, args.long, args.json),
     "version": lambda args, client, console, app_args: console.out(f"appjail {version_string()}"),
     "desktop": lambda args, client, console, app_args: cmd_desktop(args, console),
     "open": lambda args, client, console, app_args: cmd_open(args, [*args.files, *app_args], console),
@@ -221,15 +243,18 @@ def main(argv=None, client=None, console=None):
         argv, app_args = argv[:i], argv[i + 1:]
     args = build_parser().parse_args(argv)
     console = console or Console()
+    jail.warn_with(console.warn)
     try:
         status = COMMANDS[args.command](args, client, console, app_args)
     except Abort as e:
-        console.out(str(e))
+        console.error(str(e))
         return 1
     except KeyboardInterrupt:
         console.out("interrupted")
         return 130
-    except (github.GitHubError, jail.JailError, jail.RunError, manifest.ManifestError, IndexProblem, OSError) as e:
-        console.out(f"error: {e}")
+    except (github.GitHubError, JailError, RunError, manifest.ManifestError, IndexProblem, OSError) as e:
+        console.error(str(e))
         return 1
+    finally:
+        jail.warn_with(None)
     return status or 0

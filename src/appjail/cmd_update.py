@@ -6,11 +6,18 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from . import appimage, github, history, jail, manifest, store, updater
-from .cmd_add import MAX_ASSET, download_verified, gather_evidence, pick_asset, swap_in
-from .cmd_desktop import refresh_after_update
-from .cmd_updateimage import update_file, update_url
-from .console import Abort, human_size
+from . import appimage, attest, github, history, jail, manifest, store, updater
+from .cmd_add import (
+    MAX_ASSET,
+    NEED_SQUASHFS,
+    download_verified,
+    gather_evidence,
+    pick_asset,
+    swap_in,
+)
+from .cmd_updateimage import finish_update, update_file, update_url
+from .console import ARROW, ARROW_NB, INDENTED_LABEL, Abort, human_size
+from .errors import JailError
 from .permargs import granted_summary
 from .services import Services, UpdateRun
 
@@ -40,19 +47,19 @@ def is_current(m, release, asset):
 
 
 def describe_candidate(console, m, release, asset):
-    console.out(f"  candidate  : {release.tag}, published {release.published_at}"
-                + ("  (pre-release)" if release.prerelease else ""))
-    console.out(f"               {release.html_url}")
-    console.out(f"  asset      : {asset.name} ({human_size(asset.size)})")
-    console.out(f"  sha256     : {m.sha256}\n            -> {asset.sha256 or 'unknown until downloaded (no GitHub digest)'}")
-    console.out(f"  evidence   : tier {m.evidence_tier} -> {3 if asset.sha256 else 4}")
-    console.out(f"  permissions: unchanged ({granted_summary(m.permissions) or 'none'})")
+    console.kv("  candidate", f"{release.tag}, published {release.published_at}" + ("  (pre-release)" if release.prerelease else ""), INDENTED_LABEL)
+    console.kv("", release.html_url, INDENTED_LABEL)
+    console.kv("  asset", f"{asset.name} ({human_size(asset.size)})", INDENTED_LABEL)
+    console.kv("  sha256", m.sha256, INDENTED_LABEL)
+    console.kv("", f"{ARROW_NB}{asset.sha256 or 'unknown until downloaded (no GitHub digest)'}", INDENTED_LABEL)
+    console.kv("  evidence", f"tier {m.evidence_tier} {ARROW} {asset.base_tier}", INDENTED_LABEL)
+    console.kv("  permissions", f"unchanged ({granted_summary(m.permissions) or 'none'})", INDENTED_LABEL)
 
 
 def wait_in_quarantine(run, asset, key, first, due):
     name, console = run.name, run.console
-    console.out(f"  quarantine : first seen {updater.stamp(first)}; can be installed from {updater.stamp(due)} "
-                f"({run.args.quarantine} days; --quarantine DAYS to change)")
+    console.kv("  quarantine", f"first seen {updater.stamp(first)}; can be installed from {updater.stamp(due)} "
+               f"({run.args.quarantine} days; --quarantine DAYS to change)", INDENTED_LABEL)
     pending = updater.load_pending(name)
     if not asset.sha256 and not (pending and pending.get("sha256")):
         # no GitHub digest to catch a swapped asset: fix its hash now, compare it when installing
@@ -71,7 +78,7 @@ def install_release(run, client, info, release, asset, key):
     if args.quarantine < updater.DEFAULT_QUARANTINE_DAYS:
         console.warn(f"quarantine shortened to {args.quarantine} days")
     if not svc.extract_ok():
-        raise Abort("install squashfs-tools (apt install squashfs-tools) and retry")
+        raise Abort(NEED_SQUASHFS)
     if not console.confirm(f"Download {asset.name} from github.com in a network-only jail and install {release.tag}?"):
         return "declined"
 
@@ -86,7 +93,7 @@ def install_release(run, client, info, release, asset, key):
             updater.note_seen(name, key, release.tag, run.now)
             updater.record_hash(name, key, digest)
             return "blocked"
-        tier, why = gather_evidence(client, info, staged, digest, 3 if asset.sha256 else 4, console, svc.verify)
+        tier, why = gather_evidence(client, info, staged, digest, asset.base_tier, console, svc.verify)
         if m.evidence_tier == 1 and tier != 1:
             raise Abort(f"EVIDENCE DOWNGRADE: the previous release was build-attested but this one could not be verified ({why or 'no attestation'}); nothing was installed")
         if why:
@@ -101,16 +108,14 @@ def install_release(run, client, info, release, asset, key):
         entries, size = swap_in(name, staged, stage, record, svc.extract, False)
     finally:
         appimage.remove_tree(stage)
-    updater.clear_pending(name)
-    history.record(f"update {name} {m.version} -> {release.tag} (tier {record.evidence_tier})")
-    console.out(f"  updated {name}: {m.version} -> {release.tag}, sha256 {digest}, {entries} entries, {human_size(size)}")
-    refresh_after_update(name, console)
-    return "updated"
+    return finish_update(run, record, entries, size)
 
 
 def update_github(name, m, args, client, console, svc, now):
     info = client.repo_info(m.target)
-    console.out(f"{name}: {info.full_name}, installed {m.version} (published {m.published_at}, tier {m.evidence_tier})")
+    console.out(f"== {name} ==")
+    console.kv("  repository", info.full_name, INDENTED_LABEL)
+    console.kv("  installed", f"{m.version} (published {m.published_at}, tier {m.evidence_tier})", INDENTED_LABEL)
     m = apply_channel(name, m, args, console)
     if m.channel == "pinned":
         console.out(f"  pinned to {m.version}: not checked (use --channel stable or prerelease to follow releases)")
@@ -153,6 +158,8 @@ def update_app(name, args, client, console, svc, now):
     """Update one app. Returns 'updated', 'current', 'pinned', 'waiting', 'blocked' or 'declined'."""
     m = manifest.load(store.manifest_path(name))
     if m.kind in ("file", "url"):
+        if args.channel:
+            raise Abort("--channel applies to apps installed from a GitHub release: a file or a URL has no releases to follow")
         run = UpdateRun(name, m, args, console, svc, now)
         return (update_file if m.kind == "file" else update_url)(run)
     if args.file or args.sha256:
@@ -161,13 +168,18 @@ def update_app(name, args, client, console, svc, now):
 
 
 def cmd_update(args, client, console, download=jail.download, now=None, extract=appimage.extract,
-               extract_ok=appimage.have_unsquashfs, verify=None, download_url=jail.download_url,
+               extract_ok=appimage.have_unsquashfs, verify=attest.verify, download_url=jail.download_url,
                check_url=jail.check_url):
     svc = Services(download=download, download_url=download_url, check_url=check_url, extract=extract,
-                   extract_ok=extract_ok, **({"verify": verify} if verify else {}))
+                   extract_ok=extract_ok, verify=verify)
     now = now or datetime.now(UTC)
     if args.quarantine < 0:
         raise Abort("--quarantine must be 0 or more days")
+    for flag, value in (("--file", args.file), ("--sha256", args.sha256), ("--channel", args.channel)):
+        if value and not args.app:
+            raise Abort(f"{flag} needs an app name")
+    if args.app:
+        manifest.check_name(args.app)
     names = [args.app] if args.app else updater.installed()
     if args.app and not store.manifest_path(args.app).is_file():
         raise Abort(f"unknown app '{args.app}'")
@@ -179,14 +191,15 @@ def cmd_update(args, client, console, download=jail.download, now=None, extract=
         try:
             results[name] = update_app(name, args, client, console, svc, now)
         except github.RateLimited as e:
-            console.out(f"  {name}: {e}")
+            console.error(f"{name}: {e}")
             results[name] = "failed"
             for rest in names[i + 1:]:
                 results[rest] = "not checked (rate limited)"
             break
-        except (Abort, github.GitHubError, jail.JailError, manifest.ManifestError, OSError) as e:
-            console.out(f"  {name}: {e}")
+        except (Abort, github.GitHubError, JailError, manifest.ManifestError, OSError) as e:
+            console.error(f"{name}: {e}")
             results[name] = "failed"
     if len(names) > 1:
-        console.out("Summary: " + ", ".join(f"{n}: {r}" for n, r in results.items()))
+        console.out()
+        console.table(("APP", "RESULT"), list(results.items()))
     return 1 if any(r in ("blocked", "failed") or r.startswith("not checked") for r in results.values()) else 0

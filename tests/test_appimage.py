@@ -18,10 +18,6 @@ HAVE_TOOLS = bool(shutil.which("bwrap") and shutil.which("mksquashfs") and appim
 needs_tools = pytest.mark.skipif(not HAVE_TOOLS, reason="needs bwrap, mksquashfs and unsquashfs (run in the test guest)")
 
 
-
-
-
-
 # -- offset detection -----------------------------------------------------------------------
 
 
@@ -175,6 +171,24 @@ def test_watchdog_entry_limit(tmp_path):
         jail.supervise(cmd, timeout=20, watch=(tmp_path, 10 ** 9, 50))
 
 
+def test_supervise_kills_runaway_output():
+    cmd = ["/bin/sh", "-c", "yes | head -c 50000000; sleep 30"]
+    with pytest.raises(jail.OutputTooLarge, match="too large"):
+        jail.supervise(cmd, timeout=20, max_output=1_000_000)
+
+
+def test_supervise_keeps_head_and_tail_of_long_output():
+    cmd = ["/bin/sh", "-c", "echo START; head -c 200000 /dev/zero | tr '\\0' x; echo END"]
+    proc = jail.supervise(cmd, timeout=20, max_output=10_000_000)
+    assert proc.stdout.startswith("START\n") and proc.stdout.endswith("END\n")
+    assert "omitted" in proc.stdout and len(proc.stdout) < 2 * jail.OUTPUT_KEEP + 200
+
+
+def test_supervise_survives_invalid_utf8():
+    proc = jail.supervise(["/bin/sh", "-c", "printf '\\377\\376ok'; printf '\\377' >&2"])
+    assert proc.stdout.endswith("ok") and "\ufffd" in proc.stdout and "\ufffd" in proc.stderr
+
+
 # -- real extraction (guest only) ---------------------------------------------------------------
 
 
@@ -295,3 +309,46 @@ def test_extraction_jail_has_no_network_and_cannot_see_home(lab):
     assert proc.returncode == 0, proc.stderr
     assert "NONET" in proc.stdout
     assert "home" not in proc.stdout
+
+
+def test_check_tree_walks_into_an_unreadable_directory(tree):
+    hidden = tree / "hidden"
+    hidden.mkdir()
+    secret = hidden / "f"
+    secret.write_text("x")
+    secret.chmod(0o4755)
+    hidden.chmod(0)
+    entries, _ = appimage.check_tree(tree)
+    assert secret.stat().st_mode & 0o7000 == 0
+    assert entries == 5  # usr, usr/bin, app, hidden, hidden/f
+
+
+def test_check_tree_refuses_a_symlink_as_root_and_leaves_its_target_alone(tmp_path):
+    target = tmp_path / "host"
+    target.mkdir()
+    (target / "f").write_text("x")
+    (target / "f").chmod(0o4755)
+    target.chmod(0o555)
+    link = tmp_path / "squashfs-root"
+    link.symlink_to(target)
+    with pytest.raises(UnsafeTree, match="not a directory"):
+        appimage.check_tree(link)
+    assert (target / "f").stat().st_mode & 0o7777 == 0o4755 and target.stat().st_mode & 0o777 == 0o555
+    target.chmod(0o755)
+
+
+def test_extraction_whose_tree_is_a_symlink_is_rejected_and_nothing_is_kept(tmp_path, monkeypatch):
+    target = tmp_path / "host"
+    (target / "usr").mkdir(parents=True)
+    (target / "AppRun").write_text("#!/bin/sh\n")
+    (target / "AppRun").chmod(0o755)
+    monkeypatch.setattr(appimage, "_run_extraction", lambda args, work: type("P", (), {"returncode": 0, "stderr": ""})())
+    dest = tmp_path / "root"
+
+    def build(work):
+        (work / "squashfs-root").symlink_to(target)
+        return [], work / "squashfs-root"
+
+    with pytest.raises(UnsafeTree):
+        appimage._extract_to(dest, build)
+    assert not dest.exists() and not (tmp_path / "root.tmp").exists() and (target / "AppRun").is_file()

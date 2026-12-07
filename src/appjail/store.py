@@ -3,6 +3,7 @@
 
 """Where appjail keeps its files. Nothing is written outside these two trees."""
 
+import hashlib
 import os
 import secrets
 from pathlib import Path
@@ -46,8 +47,7 @@ def atomic_write(path, data, mode=0o666):
     """Replace `path` with `data` (str or bytes) through a temp file in the same directory.
     The file is created with `mode` (before the umask), so it is never readable wider than asked."""
     path = Path(path)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.unlink(missing_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -58,10 +58,22 @@ def atomic_write(path, data, mode=0o666):
         raise
 
 
+def make_private(path):
+    """Create `path` and any missing parent with mode 0700 (`mkdir(parents=True, mode=...)` applies the mode to the
+    last directory only)."""
+    missing = []
+    for d in (path, *path.parents):
+        if d.exists():
+            break
+        missing.append(d)
+    for d in reversed(missing):
+        d.mkdir(mode=0o700)
+
+
 def new_staging_dir(prefix=""):
     """A new private directory under the staging root (the caller removes it)."""
     stage = staging_root() / (prefix + secrets.token_hex(8))
-    stage.mkdir(parents=True, mode=0o700)
+    make_private(stage)
     return stage
 
 
@@ -88,3 +100,11 @@ def home_path(name):
 def etc_path(name):
     """Generated /etc/passwd and /etc/group for the app."""
     return app_dir(name) / "etc"
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()

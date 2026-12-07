@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Alberto P
 # SPDX-License-Identifier: MPL-2.0
 
+import re
 from datetime import timedelta
 
 import pytest
 
 from appjail import appimage, cli, cmd_addimage, manifest, store, updater
+from appjail.console import Abort
 
 from .helpers import (
     FAKE_APPIMAGE,
@@ -33,6 +35,16 @@ def mf():
 
 
 # -- url: nothing changed ---------------------------------------------------------------------
+
+
+def test_an_incomplete_pending_candidate_starts_over(h):
+    server = UrlServer()
+    install_url(h, server)
+    updater.note_seen("app", "k", "t", NOW)  # a well-formed pending file that holds no URL candidate
+    updater.pending_image("app").write_bytes(b"x")
+    code, c = run(h, server)
+    assert code == 0 and "up to date" in c.text
+    assert updater.load_pending("app") is None and not updater.pending_image("app").exists()
 
 
 def test_unchanged_url_is_a_304_and_downloads_nothing(h):
@@ -231,7 +243,7 @@ def test_tier5_app_earns_tier4_with_the_candidates_hash(h):
     server.content, server.etag = NEW_IMAGE, '"e2"'
     run(h, server)
     _code, c = run(h, server, now=T0 + timedelta(days=7), extra=("--sha256", NEW_SHA))
-    assert mf().evidence_tier == 4 and "tier 5 -> 4" in c.text
+    assert mf().evidence_tier == 4 and re.search(r"tier 5 (→|->) 4", c.text)
 
 
 def test_tier5_app_earns_tier4_when_the_hash_matches_the_installed_file(h):
@@ -349,7 +361,7 @@ def test_all_apps_run_checks_mixed_kinds(h, tmp_path):
     cmd_addimage.cmd_add_file(cli.build_parser().parse_args(["add", "--file", str(old), "--name", "other"]), Script(["y"]),
                               extract=h.extract, extract_ok=lambda: True, now=NOW)
     code, c = update(h, None, app=None, **server.kw)
-    assert code == 0 and "app: current" in c.text and "other: current" in c.text
+    assert code == 0 and "app    current" in c.text and "other  current" in c.text
 
 
 def test_update_cap_follows_the_installed_size():
@@ -363,3 +375,33 @@ def test_update_cap_follows_the_installed_size():
 def mf_args():
     return {"name": "app", "source": "url:https://example.org/a.AppImage", "version": "v", "sha256": SHA,
             "evidence_tier": 5, "published_at": "2026-01-01T00:00:00Z"}
+
+
+def test_update_file_without_an_app_name_is_refused_before_any_output(file_app):
+    h, old, new = file_app
+    install_file(h, old)
+    with pytest.raises(Abort, match="--file needs an app name"):
+        update(h, None, app=None, extra=("--file", str(new)))
+
+
+def test_channel_is_refused_for_a_url_app(h):
+    server = UrlServer()
+    install_url(h, server)
+    code, c = run(h, server, extra=("--channel", "pinned"))
+    assert code == 1 and "--channel applies to apps installed from a GitHub release" in c.text
+    assert mf().channel == "stable" and server.checks == []
+
+
+def test_channel_is_refused_for_a_file_app(file_app):
+    h, old, _new = file_app
+    install_file(h, old)
+    code, c = update(h, None, extra=("--channel", "stable"))
+    assert code == 1 and "--channel applies to apps installed from a GitHub release" in c.text
+
+
+@pytest.mark.parametrize("extra, flag", [(("--channel", "pinned"), "--channel"), (("--sha256", "a" * 64), "--sha256")])
+def test_options_about_one_app_need_its_name(h, extra, flag):
+    installed(h)
+    with pytest.raises(Abort, match=f"{flag} needs an app name"):
+        update(h, FakeClient(), app=None, extra=extra)
+    assert mf().channel == "stable"

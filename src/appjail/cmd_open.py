@@ -7,6 +7,7 @@ Each file is bound alone (read-only unless --rw) for that run, like `run --file`
 is also shown as a notification when notify-send exists.
 """
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from . import desktop, manifest, runner, store
 from .console import Abort
+from .errors import JailError, RunError
 from .textsafe import clean
 
 
@@ -25,14 +27,14 @@ def file_spec(path, rw):
 def notify(text):
     tool = shutil.which("notify-send")
     if tool:
-        subprocess.run([tool, "--app-name=appjail", "appjail", clean(text, 300)], capture_output=True, check=False, timeout=10)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run([tool, "--app-name=appjail", "appjail", clean(text, 300)], capture_output=True, check=False, timeout=10)
 
 
 def cmd_open(args, files, console):
     name = args.app
     try:
-        if not manifest.NAME_RE.fullmatch(name):
-            raise Abort("invalid app name")
+        manifest.check_name(name)
         if not store.manifest_path(name).is_file():
             if desktop.marker_of(desktop.entry_path(name)) == name:
                 desktop.remove(name)
@@ -45,7 +47,7 @@ def cmd_open(args, files, console):
             if not Path(f).is_file():
                 raise Abort(f"not a regular file: {clean(f, 100)}")
             specs.append(file_spec(f, args.rw))
-        return runner.launch(name, [], say=console.out, extra_files=tuple(specs))
-    except (Abort, runner.jail.RunError, runner.jail.JailError) as e:
+        return runner.launch(name, [], say=console.out, warn=console.warn, extra_files=tuple(specs))
+    except (Abort, JailError, RunError, manifest.ManifestError) as e:
         notify(str(e))
         raise

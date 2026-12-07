@@ -8,6 +8,7 @@ import hashlib
 import os
 import shutil
 import struct
+import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from appjail import (
-    appimage,
     cli,
     dbusproxy,
     github,
@@ -26,6 +26,7 @@ from appjail import (
     store,
 )
 from appjail.cli import Abort
+from appjail.console import error_text
 from appjail.manifest import Manifest, Permissions
 
 
@@ -45,11 +46,7 @@ def write_image(path, fs):
 
 
 FAKE_APPIMAGE = b"\x7fELF\x02\x01\x01\x00AI\x02" + b"payload" * 10
-
-
 SHA = hashlib.sha256(FAKE_APPIMAGE).hexdigest()
-
-
 NOW = datetime(2026, 10, 17, tzinfo=UTC)
 
 
@@ -111,6 +108,26 @@ class Harness:
         assert not store.staging_root().exists() or list(store.staging_root().iterdir()) == []
 
 
+class Answers(cli.Console):
+    """Console with scripted answers for the e2e tests: no recording of the prompts. When the answers run out it
+    gives `default`, or raises IndexError if there is none."""
+
+    def __init__(self, answers=(), default=None):
+        self.answers, self.default, self.lines = list(answers), default, []
+
+    def out(self, line=""):
+        self.lines.append(line)
+
+    def warn(self, line):
+        self.lines.append("! warning: " + line)
+
+    def error(self, line):
+        self.lines.append(error_text(line))
+
+    def ask(self, prompt):
+        return self.answers.pop(0) if self.answers or self.default is None else self.default
+
+
 class Script(cli.Console):
     """Console with scripted answers; records output instead of printing."""
 
@@ -121,7 +138,10 @@ class Script(cli.Console):
         self.lines.append(line)
 
     def warn(self, line):
-        self.lines.append("WARNING: " + line)
+        self.lines.append("! warning: " + line)
+
+    def error(self, line):
+        self.lines.append(error_text(line))
 
     def ask(self, prompt):
         self.lines.append("? " + prompt)
@@ -152,12 +172,8 @@ def release(*assets, tag="v1.0"):
 
 
 NEW_IMAGE = FAKE_APPIMAGE + b"-v2"
-
-
 NEW_SHA = hashlib.sha256(NEW_IMAGE).hexdigest()
-
-
-T0 = datetime(2026, 10, 17, tzinfo=UTC)
+T0 = NOW
 
 
 def release2(sha=NEW_SHA, tag="v2.0", published="2026-10-10T00:00:00Z", name="App-2.0-x86_64.AppImage", size=None):
@@ -241,6 +257,7 @@ needs_proxy = pytest.mark.skipif(not os.access(dbusproxy.PROXY, os.X_OK) or not 
 
 integration = pytest.mark.skipif(os.environ.get("APPJAIL_INTEGRATION") != "1",
                                  reason="real bwrap: run in the test guest (APPJAIL_INTEGRATION=1)")
+needs_pasta = pytest.mark.skipif(not jail.find_pasta(), reason="needs pasta (package passt)")
 
 
 @contextlib.contextmanager
@@ -262,7 +279,7 @@ def build(sandbox, runtime, **perms):
     home.mkdir(exist_ok=True)
     env = {"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "wayland-test", "LANG": "it_IT.UTF-8", "SECRET": "x"}
     kw = {"root": root, "home": home, "etc_dir": etc, "perms": Permissions(**perms), "uid": os.getuid(), "host_env": env,
-              "command": ["/app/AppRun"], "host_home": Path.home()}
+              "command": ["/app/AppRun"]}
     return kw
 
 
@@ -319,15 +336,14 @@ def outside_dir():
 
 def run_in_jail(sandbox, runtime, script=FACTS, extra=(), host_home=None, **perms):
     kw = build(sandbox, runtime, **perms)
-    if host_home is not None:
-        kw["host_home"] = host_home
     (kw["root"] / "AppRun").write_text(script)
     (kw["root"] / "AppRun").chmod(0o755)
     kw["command"] = ["/app/AppRun", *extra]
     fd = seccomp.open_fd(kw["perms"].userns)
     try:
-        args = runtimejail.runtime_args(**kw, seccomp_fd=fd)
-        return jail.supervise([jail.find_bwrap(), *args], timeout=60, pass_fds=(fd,))
+        with runtimejail.Grants(kw["perms"].dirs, (), host_home or Path.home()) as opened:
+            args = runtimejail.runtime_args(**kw, seccomp_fd=fd, binds=opened.args())
+            return jail.supervise([jail.find_bwrap(), *args], timeout=60, pass_fds=(fd, *opened.fds))
     finally:
         os.close(fd)
 
@@ -335,7 +351,7 @@ def run_in_jail(sandbox, runtime, script=FACTS, extra=(), host_home=None, **perm
 def install(sandbox, name="app", content=b"image-bytes", sha=None, **perms):
     store.appimage_path(name).parent.mkdir(parents=True, exist_ok=True)
     store.appimage_path(name).write_bytes(content)
-    digest = appimage.sha256_file(store.appimage_path(name))
+    digest = store.sha256_file(store.appimage_path(name))
     m = Manifest(name=name, source="github:o/r", asset_pattern="*", version="v1", sha256=sha or digest,
                  evidence_tier=3, published_at="2026-01-01T00:00:00Z", permissions=Permissions(**perms))
     manifest.dump(store.manifest_path(name), m)
@@ -350,3 +366,35 @@ def wait_for(condition, timeout, interval=0.1):
             return False
         time.sleep(interval)
     return True
+
+
+@contextlib.contextmanager
+def headless_weston(sandbox, socket):
+    """Run a headless weston with Wayland socket `socket` in the user's runtime directory; yields that directory.
+    Skips the test when there is no runtime directory or weston does not come up."""
+    rt = Path(f"/run/user/{os.getuid()}")
+    if not rt.is_dir():
+        pytest.skip("no /run/user/<uid> in this session")
+    with open(sandbox / "weston.log", "w") as log:
+        weston = subprocess.Popen(["weston", "--backend=headless", "--renderer=pixman", f"--socket={socket}"],
+                                  env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(rt)}, stdout=log, stderr=log)
+        try:
+            if not wait_for(lambda: (rt / socket).exists(), 5.0):
+                pytest.skip("weston headless did not start: " + (sandbox / "weston.log").read_text()[-300:])
+            yield rt
+        finally:
+            weston.terminate()
+            weston.wait(timeout=10)
+
+
+class Extractor:
+    """An extractor that makes a minimal tree and counts how often it ran."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, image, dest, fallback=False):
+        self.calls += 1
+        (Path(dest) / "usr").mkdir(parents=True)
+        (Path(dest) / "AppRun").write_text("#!/bin/sh\n")
+        return 1, 1

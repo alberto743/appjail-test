@@ -32,11 +32,13 @@ SOURCE_KINDS = ("github", "url", "file")
 MAX_URL = 2048
 FILE_NAME_RE = re.compile(r"[^/\x00-\x1f\x7f]{1,255}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-PUBLISHED_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"  # UTC timestamps everywhere: manifests, pending state, index state
+PUBLISHED_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 TIERS = (1, 2, 3, 4, 5)
 ROOTFUL = "xwayland-rootful"
-DISPLAYS = ("wayland", "xwayland", ROOTFUL)
+NO_DISPLAY = "none"  # a headless app: no Wayland socket, no X server
+DISPLAYS = tuple(sorted(("wayland", "xwayland", ROOTFUL, NO_DISPLAY)))
 DEFAULT_DISPLAY_SIZE = "1280x800"
 
 TOP_KEYS = {
@@ -65,6 +67,15 @@ class Permissions:
     userns: bool = False  # nested user namespaces and mounts (Electron/Chromium sandboxes, nested bwrap)
     linger: bool = False  # keep the jail until every process in it has exited (launchers that detach the real app)
     dirs: tuple = ()  # "path" (read-only) or "path:rw"; absolute or starting with "~/"
+
+    @property
+    def pasta(self):
+        """Outbound network through a private pasta namespace (the host's own namespace is network_host)."""
+        return self.network and not self.network_host
+
+    @property
+    def windowed(self):
+        return self.display != NO_DISPLAY
 
     @property
     def xwayland(self):
@@ -143,7 +154,7 @@ def _permissions(table):
 def _published_at(value):
     match(value, PUBLISHED_RE, "published_at")
     try:
-        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+        datetime.strptime(value, TIME_FMT)
     except ValueError as e:
         raise ManifestError(f"published_at is not a valid date: {value!r}") from e
     return value
@@ -226,6 +237,8 @@ def validate(m):
         raise ManifestError("owner_id applies to a github source only")
     if m.channel not in CHANNELS:
         raise ManifestError(f"channel must be one of {', '.join(CHANNELS)}")
+    if m.channel != "stable" and m.kind != "github":
+        raise ManifestError("channel applies to a github source only")
     p = m.permissions
     for key in BOOL_PERMS:
         boolean(getattr(p, key), f"permissions.{key}")
@@ -243,6 +256,14 @@ def validate(m):
     for d in p.dirs:
         check_dir(string(d, "permissions.dirs entry"))
     return m
+
+
+def check_name(name):
+    """The app name if it matches NAME_RE, else ManifestError. Names become path components (`apps/<name>`,
+    `<name>.toml`), so every command checks the one the user typed before using it."""
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        raise ManifestError("invalid app name")
+    return name
 
 
 def loads(text):
@@ -268,7 +289,12 @@ def loads(text):
 
 
 def load(path):
-    return loads(Path(path).read_text(encoding="utf-8"))
+    """The manifest at `path`, which must be named after its app: the commands find an app's files by that name."""
+    path = Path(path)
+    m = loads(path.read_text(encoding="utf-8"))
+    if m.name != path.stem:
+        raise ManifestError(f"the manifest of '{m.name}' is in a file named {path.name}")
+    return m
 
 
 def _quote(s):

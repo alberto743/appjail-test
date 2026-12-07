@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Alberto P
 # SPDX-License-Identifier: MPL-2.0
 
+import http.client
 import json
 import os
+import urllib.error
 from datetime import UTC, datetime
 
 import pytest
@@ -102,6 +104,28 @@ def test_not_found():
         c.repo_info("o/r")
 
 
+@pytest.mark.parametrize("route, call", [
+    ("/repos/o/r", lambda c: c.repo_info("o/r")),
+    ("/repos/o/r/releases/latest", lambda c: c.latest_release("o/r")),
+    ("/repos/o/r/attestations/sha256:" + SHA, lambda c: c.has_attestation("o/r", SHA)),
+    ("/repos/o/r/attestations/sha256:" + SHA, lambda c: c.attestation_bundles("o/r", SHA)),
+    ("/repos/o/r/commits/HEAD", lambda c: c.head_commit("o/r")),
+])
+@pytest.mark.parametrize("body", [[], "text"])
+def test_an_unexpected_json_shape_is_a_github_error(route, call, body):
+    c, _ = client({route: (200, {}, body)})
+    with pytest.raises(GitHubError, match="unexpected response"):
+        call(c)
+
+
+@pytest.mark.parametrize("found", [{"a": 1}, "text", 7])
+@pytest.mark.parametrize("call", [lambda c: c.has_attestation("o/r", SHA), lambda c: c.attestation_bundles("o/r", SHA)])
+def test_attestations_that_are_not_a_list_are_a_github_error(found, call):
+    c, _ = client({"/repos/o/r/attestations/sha256:" + SHA: (200, {}, {"attestations": found})})
+    with pytest.raises(GitHubError, match="unexpected response"):
+        call(c)
+
+
 def test_rate_limit():
     c, _ = client({"/repos/o/r": (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1790000000"}, {})})
     with pytest.raises(RateLimited, match="GITHUB_TOKEN"):
@@ -112,6 +136,16 @@ def test_other_http_error():
     c, _ = client({"/repos/o/r": (500, {}, {})})
     with pytest.raises(GitHubError, match="HTTP 500"):
         c.repo_info("o/r")
+
+
+@pytest.mark.parametrize("failure", [urllib.error.URLError("timed out"), TimeoutError("timed out"),
+                                     http.client.IncompleteRead(b"")])
+def test_a_network_failure_is_a_github_error(failure):
+    def fetch(url, headers, timeout, max_bytes):
+        raise failure
+
+    with pytest.raises(GitHubError, match="cannot reach GitHub"):
+        Client(token="", fetch=fetch).repo_info("o/r")
 
 
 # -- transport ---------------------------------------------------------------------------

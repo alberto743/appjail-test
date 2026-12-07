@@ -3,7 +3,7 @@
 
 """Update policy: what blocks an update, the quarantine clock, and the pending-candidate state.
 
-No network and no downloads here; `cmd_update` drives the I/O. The pending file records when
+No network and no downloads here; `cmd_update` and `cmd_updateimage` drive the I/O. The pending file records when
 a given candidate was first seen, so the delay cannot be shortened by republishing or waiting
 on an old `published_at`: a different candidate starts a new clock.
 """
@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from . import manifest, store
 
 DEFAULT_QUARANTINE_DAYS = 7
-TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
+TIME_FMT = manifest.TIME_FMT
 # A pending candidate of a `url:` app also keeps what the server said about it (see cmd_updateimage).
 PENDING_KEYS = {"key", "tag", "first_seen", "sha256", "size", "chunks", "etag", "last_modified"}
 
@@ -42,22 +42,22 @@ def blocks(m, info, asset, attested=None):
         out.append(f"OWNER CHANGE: the repository is now owned by {info.owner} (account id {info.owner_id}), "
                    f"not the account pinned when it was added (id {m.owner_id})")
     if m.evidence_tier == 1 and not attested:
-        out.append("EVIDENCE DOWNGRADE: tier 1 -> 3 or 4 (this release has no build attestation on GitHub)")
+        out.append("EVIDENCE DOWNGRADE: tier 1 → 3 or 4 (this release has no build attestation on GitHub)")
         return out
-    new_tier = 3 if asset.sha256 else 4
+    new_tier = asset.base_tier
     if m.evidence_tier > 1 and new_tier > m.evidence_tier:
-        out.append(f"EVIDENCE DOWNGRADE: tier {m.evidence_tier} -> {new_tier} "
+        out.append(f"EVIDENCE DOWNGRADE: tier {m.evidence_tier} → {new_tier} "
                    "(GitHub no longer provides a digest for this asset)")
     return out
 
 
 def cautions(m, info):
-    """Things the user must see and confirm, which do not block."""
+    """Things the user must see, which do not block."""
     out = []
     if m.owner_id is None:
         out.append("this app was added before owner pinning: the owner account cannot be checked")
     if info.full_name.lower() != m.target.lower():
-        out.append(f"the repository was renamed or transferred: {m.target} -> {info.full_name}")
+        out.append(f"the repository was renamed or transferred: {m.target} → {info.full_name}")
     if info.archived:
         out.append("the repository is archived")
     return out
@@ -71,9 +71,6 @@ def quarantine_ends(first_seen, days):
     return first_seen + timedelta(days=days)
 
 
-# -- pending state ----------------------------------------------------------------------
-
-
 def pending_path(name):
     return store.app_dir(name) / "pending.json"
 
@@ -84,7 +81,7 @@ def load_pending(name):
         data = json.loads(pending_path(name).read_text(encoding="utf-8"))
         if (isinstance(data, dict) and {"key", "tag", "first_seen"} <= set(data) <= PENDING_KEYS
                 and all(isinstance(v, int) if k == "size" else isinstance(v, str) for k, v in data.items())
-                and not isinstance(data.get("size"), bool)):
+                and not isinstance(data.get("size"), bool) and ("size" in data) == ("chunks" in data)):
             parse_stamp(data["first_seen"])
             if any(k in data and not manifest.SHA256_RE.fullmatch(data[k]) for k in ("sha256", "chunks")):
                 return None
@@ -125,12 +122,11 @@ def pending_image(name):
     return store.app_dir(name) / "pending.AppImage"
 
 
-def record_url_candidate(name, tag, now, digest, fingerprint=None, etag=None, last_modified=None):
+def record_url_candidate(name, tag, now, digest, fingerprint, etag=None, last_modified=None):
     """Start the quarantine of a downloaded `url:` candidate, keyed by its sha256, and remember what the server said
     about it (so a later check can ask whether it still serves the same file)."""
-    data = {"key": digest, "tag": tag, "first_seen": stamp(now), "sha256": digest}
-    if fingerprint is not None:
-        data |= {"size": fingerprint.size, "chunks": fingerprint.chunks}
+    data = {"key": digest, "tag": tag, "first_seen": stamp(now), "sha256": digest,
+            "size": fingerprint.size, "chunks": fingerprint.chunks}
     data |= {k: v for k, v in (("etag", etag), ("last_modified", last_modified)) if v}
     _write_pending(name, data)
 

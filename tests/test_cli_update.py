@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 import hashlib
+import json
 from datetime import timedelta
 
 import pytest
@@ -57,7 +58,7 @@ def test_update_after_quarantine(h):
     path = installed(h)
     update(h, FakeClient(release_=release2()))
     code, c = update(h, FakeClient(release_=release2()), now=T0 + timedelta(days=7))
-    assert code == 0 and "updated app: v1.0 -> v2.0" in c.text
+    assert code == 0 and "updated app: v1.0 → v2.0" in c.text
     m = manifest.load(path)
     assert (m.version, m.sha256, m.evidence_tier, m.owner_id) == ("v2.0", NEW_SHA, 3, 42)
     assert store.appimage_path("app").read_bytes() == NEW_IMAGE
@@ -69,10 +70,10 @@ def test_update_after_quarantine(h):
 
 
 def test_permissions_and_name_survive_an_update(h):
-    path = installed(h, extra=("--allow", "network", "--no-audio"))
+    path = installed(h, extra=("--allow", "network", "--allow", "gpu"))
     update(h, FakeClient(release_=release2()), days=0)
     m = manifest.load(path)
-    assert m.permissions.network and not m.permissions.audio and m.name == "app"
+    assert m.permissions.network and m.permissions.gpu and not m.permissions.audio and m.name == "app"
 
 
 def test_quarantine_zero_installs_at_once_with_a_warning(h):
@@ -197,7 +198,7 @@ def test_update_all_reports_each_app_and_fails_if_one_does(h):
 
     code = cli.cmd_update(args, Flaky(release_=release2()), console, download=h.download(NEW_IMAGE), now=T0,
                           extract=h.extract, extract_ok=lambda: True)
-    assert code == 1 and "app: updated" in console.text and "other: failed" in console.text
+    assert code == 1 and "app    updated" in console.text and "other  failed" in console.text
 
 
 def test_unknown_app(h):
@@ -216,7 +217,31 @@ def test_list(h):
     update(h, FakeClient(release_=release2()))
     c = Script()
     cli.cmd_list(c)
-    assert "app  v1.0  github:o/App  tier 3" in c.text and "network" in c.text and "update seen: v2.0" in c.text
+    header, row = c.lines[:2]
+    assert header.split() == ["NAME", "VERSION", "SOURCE", "TIER", "UPDATE"]
+    assert row.split() == ["app", "v1.0", "github:o/App", "3", "v2.0"]
+    assert row.index("v1.0") == header.index("VERSION") and row.index("v2.0") == header.index("UPDATE")
+    c = Script()
+    cli.cmd_list(c, long=True)
+    assert "grants: network" in c.text and "display: wayland" in c.text
+
+
+def test_list_json(h, capsys):
+    installed(h, extra=("--allow", "network", "--dbus", "org.freedesktop.Notifications"))
+    update(h, FakeClient(release_=release2()))
+    capsys.readouterr()
+    assert cli.main(["list", "--json"]) == 0
+    (app,) = json.loads(capsys.readouterr().out)
+    assert (app["name"], app["version"], app["tier"], app["update_seen"]) == ("app", "v1.0", 3, "v2.0")
+    assert app["permissions"]["network"] is True and app["permissions"]["dbus"] == ["org.freedesktop.Notifications"]
+
+
+def test_list_json_keeps_the_portals_flag_apart_from_the_interfaces(h, capsys):
+    installed(h, extra=("--allow", "portals", "--portal", "OpenURI"))
+    capsys.readouterr()
+    assert cli.main(["list", "--json"]) == 0
+    perms = json.loads(capsys.readouterr().out)[0]["permissions"]
+    assert perms["portals"] is True and perms["portal_interfaces"] == ["OpenURI"]
 
 
 def test_remove_deletes_everything_after_confirmation(h):
@@ -232,7 +257,7 @@ def test_remove_deletes_everything_after_confirmation(h):
 
 def test_remove_unknown_or_invalid(h):
     for name in ("nope", "../x"):
-        with pytest.raises(Abort):
+        with pytest.raises((Abort, manifest.ManifestError)):
             cli.cmd_remove(cli.build_parser().parse_args(["remove", name, "--yes"]), Script())
 
 
@@ -244,7 +269,7 @@ def perms(h, *argv, answers=("y",)):
 
 def test_perms_show(h):
     installed(h)
-    assert "network=False" in perms(h).text
+    assert "grants" in perms(h).text and "display" in perms(h).text and "network" not in perms(h).text
 
 
 def test_perms_change_and_confirm(h):
@@ -264,7 +289,7 @@ def test_perms_display_size(h):
     c = perms(h, "--display", "xwayland-rootful", "--display-size", "1600x900")
     p = manifest.load(path).permissions
     assert (p.display, p.display_size) == ("xwayland-rootful", "1600x900")
-    assert "display_size=1600x900" in c.text
+    assert "display-size" in c.text and "1600x900" in c.text
     with pytest.raises(manifest.ManifestError):
         perms(h, "--display-size", "10x10")
 
@@ -286,7 +311,7 @@ def test_perms_declined_or_invalid_changes_nothing(h, tmp_path):
 def test_main_dispatch(h, capsys):
     installed(h)
     assert cli.main(["list"]) == 0
-    assert "app  v1.0" in capsys.readouterr().out
+    assert "app   v1.0" in capsys.readouterr().out
     assert cli.main(["perms", "nope"]) == 1
 
 
@@ -314,7 +339,7 @@ def test_add_warns_about_secret_service(h):
 def test_perms_add_and_remove_dbus(h):
     path = installed(h)
     c = perms(h, "--add-dbus", "org.freedesktop.Notifications", "--add-dbus", "org.freedesktop.secrets")
-    assert "stored secrets" in c.text and "dbus=org.freedesktop.Notifications" in c.text
+    assert "stored secrets" in c.text and "+ org.freedesktop.Notifications" in c.text
     assert manifest.load(path).permissions.dbus_filter == ("org.freedesktop.Notifications", "org.freedesktop.secrets")
     perms(h, "--rm-dbus", "org.freedesktop.secrets")
     assert manifest.load(path).permissions.dbus_filter == ("org.freedesktop.Notifications",)
@@ -333,7 +358,7 @@ def test_add_and_perms_dbus_own(h):
     path = installed(h, extra=("--dbus-own", "org.mpris.MediaPlayer2.*"))
     assert manifest.load(path).permissions.dbus_own == ("org.mpris.MediaPlayer2.*",)
     c = perms(h, "--add-dbus-own", "org.example.App")
-    assert "may own this session-bus name" in c.text and "dbus-own=org.example.App" in c.text
+    assert "may own this session-bus name" in c.text and "dbus-own" in c.text and "+ org.example.App" in c.text
     assert manifest.load(path).permissions.dbus_own == ("org.mpris.MediaPlayer2.*", "org.example.App")
     perms(h, "--rm-dbus-own", "org.mpris.MediaPlayer2.*")
     assert manifest.load(path).permissions.dbus_own == ("org.example.App",)
@@ -342,14 +367,14 @@ def test_add_and_perms_dbus_own(h):
     with pytest.raises(Abort):
         perms(h, "--add-dbus-own", "org.gnome.Shell")
     c = Script()
-    cli.cmd_list(c)
+    cli.cmd_list(c, long=True)
     assert "dbus-own: org.example.App" in c.text
 
 
 def test_list_shows_dbus(h):
     installed(h, extra=("--dbus", "org.freedesktop.Notifications"))
     c = Script()
-    cli.cmd_list(c)
+    cli.cmd_list(c, long=True)
     assert "dbus: org.freedesktop.Notifications" in c.text
 
 
@@ -407,7 +432,7 @@ def test_rate_limit_stops_the_run_instead_of_hammering_the_api(h):
     code = cli.cmd_update(args, client, console, download=h.download(NEW_IMAGE), now=T0, extract=h.extract,
                           extract_ok=lambda: True)
     assert code == 1 and len(client.calls) == 1
-    assert "other: not checked (rate limited)" in console.text and "third: not checked (rate limited)" in console.text
+    assert "other  not checked (rate limited)" in console.text and "third  not checked (rate limited)" in console.text
 
 
 def test_add_records_portals_and_opt_ins(h):
@@ -530,3 +555,15 @@ def test_perms_refuses_to_grant_network_without_pasta_but_not_other_changes(h, n
     perms(h, "--allow", "network_host")
     assert manifest.load(store.manifest_path("app")).permissions.network_host
     perms(h, "--deny", "audio")  # an app already granted network_host is not blocked by other edits
+
+
+@pytest.mark.parametrize("name", ["../x", "x/y", "A", ".hidden/.."])
+def test_update_and_run_refuse_an_invalid_app_name_before_touching_any_path(h, name):
+    from appjail import runner
+    store.manifest_path("app").parent.mkdir(parents=True, exist_ok=True)
+    h.add()
+    (store.config_dir() / "x.toml").write_text(store.manifest_path("app").read_text())  # where ../x would resolve
+    with pytest.raises(manifest.ManifestError, match="invalid app name"):
+        update(h, None, app=name)
+    with pytest.raises(manifest.ManifestError, match="invalid app name"):
+        runner.prepare(name, say=lambda *_: None)

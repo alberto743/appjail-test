@@ -146,7 +146,7 @@ def test_owner_change_is_a_loud_warning_and_the_old_catalog_is_kept_for_rollback
     update_db(BASE)
     changed = cat(("cura", "slicer", "github:Ultimaker/Cura"), ("gh", "GitHub CLI", "github:evil/cli"), ("old", "going away", "github:a/old"), revision=C2)
     console, _ = update_db(changed, C2)
-    assert "WARNING: OWNER CHANGE for gh: github:cli/cli -> github:evil/cli" in console.text and "1 owner changes" in console.text
+    assert "! warning: OWNER CHANGE for gh: github:cli/cli → github:evil/cli" in console.text and "1 owner changes" in console.text
     assert f"Changes since {C1[:12]}" in console.text
     assert (indexstore.current(DB)["commit"], indexstore.previous(DB)["commit"]) == (C2, C1)
 
@@ -157,7 +157,7 @@ def test_diff_lists_added_removed_and_source_changes():
     console, _ = update_db(new, C2)
     assert "1 apps added, 1 removed, 0 owner changes, 1 other source changes" in console.text
     assert "added: fresh" in console.text and "removed: old" in console.text
-    assert "source changed: cura: github:Ultimaker/Cura -> github:Ultimaker/Cura2" in console.text
+    assert "source changed: cura: github:Ultimaker/Cura → github:Ultimaker/Cura2" in console.text
 
 
 def test_a_download_failure_leaves_the_index_unchanged():
@@ -182,16 +182,29 @@ def test_a_move_to_another_forge_or_host_is_an_owner_change():
     assert not same_owner.owner_changed and len(same_owner.source_changed) == 1
 
 
+def test_search_and_status_as_json():
+    indexstore.install(DB, catalog.dumps(cat(("hub", "d", "github:o/hub"), ("lab", "d", "gitlab:gitlab.example.org/g/lab"))), NOW)
+    out = Script()
+    assert cli.main(["search", "d", "--json"], console=out) == 0
+    data = json.loads(out.text)
+    assert data["total"] == 2 and data["searched"] == [DB]
+    assert {h["name"]: h["add"] for h in data["hits"]}["hub"] == "appjail add o/hub"
+    out = Script()
+    assert cli.main(["index", "status", "--json"], console=out) == 0
+    (src,) = json.loads(out.text)
+    assert src["name"] == DB and src["current"]["sha256"] and src["previous"] is None
+
+
 def test_search_hints_depend_on_what_add_can_install():
     indexstore.install(DB, catalog.dumps(cat(
         ("hub", "d", "github:o/hub"), ("web", "d", "url:https://example.org/web.AppImage"),
         ("lab", "d", "gitlab:gitlab.example.org/g/lab"), ("berg", "d", "codeberg:u/berg"))), NOW)
     out = Script()
     assert cli.main(["search", "--all", "d"], console=out) == 0
-    assert "->  appjail add o/hub" in out.text
-    assert "->  appjail add --url https://example.org/web.AppImage" in out.text
-    assert "source gitlab:gitlab.example.org/g/lab   (no resolver for this forge yet" in out.text
-    assert "source forgejo:codeberg.org/u/berg   (no resolver" in out.text
+    assert "add     appjail add o/hub" in out.text
+    assert "add     appjail add --url https://example.org/web.AppImage" in out.text
+    assert "source  gitlab:gitlab.example.org/g/lab" in out.text
+    assert "source  forgejo:codeberg.org/u/berg" in out.text
 
 
 MINE = catalog.dumps(cat(("tool", "A tool", "github:me/tool"), ("other", "Another", ""), revision="2026-10-22", origin="https://example.org"))
@@ -208,7 +221,7 @@ def test_add_a_file_source_registers_it_and_search_covers_both(tmp_path):
     assert [(h.name, h.catalog, h.source) for h in hits] == [("tool", "mine", "github:me/tool")] and searched == [DB, "mine"]
     out = Script()
     assert cli.main(["search", "tool"], console=out) == 0
-    assert "tool: A tool   [mine]" in out.text and "appjail add me/tool" in out.text
+    assert "tool  -  A tool   [mine]" in out.text and "appjail add me/tool" in out.text
 
 
 def test_add_a_url_source_downloads_it_in_the_jail():
@@ -266,7 +279,7 @@ def test_updating_a_file_source_rereads_the_file_and_shows_the_diff(tmp_path):
     run_index("add", "mine", "--file", str(path))
     path.write_text(catalog.dumps(cat(("tool", "A tool", "github:evil/tool"), ("fresh", "New", "github:f/f"), revision="r2")))
     console, status = run_index("update", "mine")
-    assert status == 0 and "OWNER CHANGE for tool: github:me/tool -> github:evil/tool" in console.text and "added: fresh" in console.text
+    assert status == 0 and "OWNER CHANGE for tool: github:me/tool → github:evil/tool" in console.text and "added: fresh" in console.text
     assert indexstore.current("mine")["revision"] == "r2" and indexstore.previous("mine")["revision"] == "2026-10-22"
     path.write_text("not json")
     console, status = run_index("update", "mine", answers=())

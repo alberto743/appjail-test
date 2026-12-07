@@ -8,9 +8,9 @@
 # appjail
 
 [![PyPI](https://img.shields.io/pypi/v/appjail.svg)](https://pypi.org/project/appjail/)
-[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Falberto743%2Fappjail%2Fmain%2Fpyproject.toml)](pyproject.toml)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Falberto743%2Fappjail%2Fmain%2Fpyproject.toml)](https://github.com/alberto743/appjail/blob/main/pyproject.toml)
 [![CI](https://github.com/alberto743/appjail/actions/workflows/ci.yml/badge.svg)](https://github.com/alberto743/appjail/actions/workflows/ci.yml)
-[![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSES/MPL-2.0.txt)
+[![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](https://github.com/alberto743/appjail/blob/main/LICENSES/MPL-2.0.txt)
 [![REUSE](https://github.com/alberto743/appjail/actions/workflows/reuse.yml/badge.svg)](https://github.com/alberto743/appjail/actions/workflows/reuse.yml)
 
 A small command-line manager for [AppImages](https://appimage.org/) that runs every app inside a
@@ -18,6 +18,8 @@ A small command-line manager for [AppImages](https://appimage.org/) that runs ev
 on Wayland (and X11-only apps through a private Xwayland), and treats the software you install as untrusted.
 
 *appjail is young software: read the [limits](#limits) before relying on it.*
+
+*How appjail compares with similar tools: see [Alternatives and related projects](#alternatives-and-related-projects).*
 
 ## Why
 
@@ -30,8 +32,8 @@ is built around the opposite assumptions:
   app is fetched from, whatever an AppImage's embedded update information says.
 - **Downloads are jailed.** The download, the extraction and the verification tools run in throwaway sandboxes
   with only the access they need (a private network namespace for downloads, none for extraction).
-- **Everything is denied by default.** An app starts with a private home, a restricted Wayland socket, audio and the
-  GPU. Network, directories, D-Bus names, portals and the rest are explicit grants you can inspect and change.
+- **Everything is denied by default.** An app starts with a private home and a restricted Wayland socket, nothing else.
+  Audio, GPU, network, directories, D-Bus names, portals and the rest are explicit grants you can inspect and change.
 - **Updates are reviewed.** A new release waits in quarantine (7 days by default), is shown to you as a diff, and
   is blocked outright if its evidence gets weaker or the repository changes owner.
 
@@ -41,14 +43,15 @@ is built around the opposite assumptions:
   not supported.
 - Python 3.12 or newer (tested with 3.13 on Debian 13 and 3.14 on Ubuntu 26.04; 3.12 is the declared minimum and is
   not run by the tests). appjail uses only the standard library.
-- Required: `bubblewrap` and `squashfs-tools` (`unsquashfs`).
+- Required: `bubblewrap` (0.10 or later) and `squashfs-tools` (`unsquashfs`).
 - Needed for specific features:
   - `passt` (the `pasta` command): apps with the `network` permission, which are refused without it. Also gives
     the download jails a private network namespace; without it they use the host network and print a warning.
   - `xdg-dbus-proxy`: D-Bus filtering and portals.
   - `xwayland`: X11-only apps, through a private rootless Xwayland. Compositors that manage the X windows themselves (sway, KDE) show them; GNOME's mutter does not.
-  - `xwayland-rootful`: X11-only apps in one window that holds the whole X screen, with a small window manager (`openbox`) inside the jail; for GNOME. `--display-size WxH` sets the window size (default 1280x800).
+  - `openbox`, together with `xwayland`: the `xwayland-rootful` display mode, which shows X11-only apps in one window that holds the whole X screen, with `openbox` as the window manager inside the jail; for GNOME. `--display-size WxH` sets the window size (default 1280x800).
   - `git`: the manifest history.
+  - `dbus-bin` (`dbus-send`): starting the document portal and revoking its grants. `libnotify-bin` (`notify-send`): the error notice when a file opened from the menu fails.
   - `librsvg2-bin` (`rsvg-convert`): the menu icon of an app that ships only an SVG; without it the entry has no icon
     (`appjail desktop APP --show` says so). `libgtk-3-bin` (`gtk-update-icon-cache`) makes new icons appear in the
     menu at once; `desktop-file-utils` registers the file types.
@@ -61,7 +64,7 @@ is built around the opposite assumptions:
 On Debian or Ubuntu:
 
 ```sh
-sudo apt install bubblewrap squashfs-tools passt xdg-dbus-proxy xwayland openbox git librsvg2-bin libgtk-3-bin desktop-file-utils
+sudo apt install bubblewrap squashfs-tools passt xdg-dbus-proxy xwayland openbox git librsvg2-bin libgtk-3-bin desktop-file-utils dbus-bin libnotify-bin
 ```
 
 ## Install
@@ -74,7 +77,7 @@ pipx install appjail    # or: pip install --user appjail
 appjail --help
 ```
 
-Or from a clone (pip downloads only the build backend, Hatchling):
+Or from a clone (pip downloads only the build backend, Hatchling and hatch-vcs):
 
 ```sh
 git clone https://github.com/alberto743/appjail.git
@@ -84,8 +87,8 @@ pipx install .          # or: pip install --user .
 
 To try it without installing, run it from the clone: `PYTHONPATH=src python3 -m appjail --help`. appjail never
 updates itself: upgrade with `pipx upgrade appjail` (or `git pull` and reinstall) after reading what changed.
-`appjail version` (or `--version`) prints the installed version, which comes from the git tag at build time (`0.2.0`
-on a release, `0.2.1.dev4+g1a2b3c4` four commits after it) and is `unknown` when run from a source tree that is not
+`appjail version` (or `--version`) prints the installed version, which comes from the git tag at build time (for example `1.2.3`
+on a release, `1.2.4.dev4+g1a2b3c4` four commits after it) and is `unknown` when run from a source tree that is not
 installed.
 
 Data lives in `~/.local/share/appjail` (images, extracted trees, private homes, staging) and `~/.config/appjail`
@@ -96,7 +99,7 @@ Data lives in `~/.local/share/appjail` (images, extracted trees, private homes, 
 ```sh
 appjail add skyjake/lagrange     # review the repository, pick the asset, download, pin, extract
 appjail run lagrange             # run it in its sandbox
-appjail list                     # installed apps, tiers and permissions
+appjail list                     # installed apps and tiers (-l: what each is granted, --json: for scripts)
 appjail update                   # check every app for a newer release
 appjail remove lagrange          # delete the app and its private home
 ```
@@ -119,15 +122,16 @@ out again. Only a menu entry created that way is ever replaced or deleted.
 ## Installing apps
 
 **From a GitHub release.** `appjail add owner/repo` shows the repository owner, account age, stars and fork or archive
-status before it downloads anything, and asks if several release assets match. By default an app gets audio and GPU
-access and nothing else.
+status before it downloads anything, and asks if several release assets match. By default an app gets a window
+(a restricted Wayland socket) and nothing else: pass `--allow audio` or `--allow gpu` for those, and `--display none`
+for an app that needs no window.
 
 | Option | Effect |
 |---|---|
 | `--tag TAG` | A specific release instead of the latest; the app is then *pinned* and `update` leaves it alone. |
 | `--prerelease` | Follow pre-releases. |
 | `--name NAME` | The app's name (default: from the project). |
-| `--allow`, `--dir`, `--dbus`, `--dbus-own`, `--portal`, `--display`, `--no-audio`, `--no-gpu` | Permissions at install time (see [Permissions](#permissions)). |
+| `--allow`, `--dir`, `--dbus`, `--dbus-own`, `--portal`, `--display` | Permissions at install time (see [Permissions](#permissions)). |
 | `--desktop [--mime TYPE] [--rw]` | Also create a menu entry (see [Menu entry](#menu-entry-and-opening-files)). |
 
 `run` passes everything after `--` to the app (`appjail run lagrange -- --help`).
@@ -166,18 +170,20 @@ appjail portals lagrange --revoke-all                    # take those grants bac
 |---|---|
 | `network` | Outbound internet through a private network namespace made by `pasta`. The app cannot reach services on your machine's localhost or its own addresses. Needs `passt`; without it the app is refused rather than put on the host network. |
 | `network_host` | The host's own network, including localhost services (`--allow network_host`, which implies `network`). For apps that really need them. Landlock (Linux 6.12 or later) keeps the app off the host's abstract unix sockets, such as the X server's; without it the permission is refused. |
-| `audio`, `gpu` | On by default; `--no-audio` and `--no-gpu` at `add` time, or `--deny` later. Audio (the Pulse socket) includes the microphone. |
+| `audio` | The Pulse socket (`--allow audio`; `--deny` later). Includes the microphone and the sound other apps play, which the server cannot separate. Off by default. |
+| `gpu` | The render nodes, `/dev/nvidia*` and read-only `/sys` (`--allow gpu`). Needed for hardware-accelerated apps (Electron, Qt Quick, games); without it most apps fall back to slower software rendering. Off by default. |
 | `portals` | The safe set of desktop portals; privileged ones are listed per app with `--add-portal`. |
 | `userns` | Nested user namespaces (Chromium and Electron sandboxes). Weakens isolation, off by default. |
 | `linger` | Keep the jail until every process in it has exited, not only the one that was started. For apps whose launcher starts the real app detached and exits (VSCodium). Grants nothing; off by default. |
 | `dirs` | Directories mapped into the private home (`--dir` / `--add-dir`). Credentials, browser profiles, shell startup files, system trees, `/tmp` and `/var/tmp` (other programs' sockets live there) are refused, and so is write access where code would run outside the jail later (`~/.local/bin`, `~/.local/lib`, autostart, icon themes, thumbnailers, file-manager scripts, ...). |
 | `dbus_filter`, `dbus_own` | Session-bus names the app may talk to (`--dbus`) or own (`--dbus-own`), through `xdg-dbus-proxy`. Desktop namespaces are refused. |
-| `display` | `wayland` (default), `xwayland` or `xwayland-rootful` (`display_size`, default `1280x800`, sets its window). |
+| `display` | `wayland` (default), `xwayland` or `xwayland-rootful` (`display_size`, default `1280x800`, sets its window), or `none`: no Wayland socket and no display variables, for command-line apps (no menu entry either). |
 
-**Temporary grants.** `run APP --dir PATH[:ro|:rw]` and `run APP --file PATH[:rw]` grant access for that run only and
+**Temporary grants.** `run APP --dir PATH[:ro|:rw]` and `run APP --file PATH[:ro|:rw]` grant access for that run only and
 are never saved. `--file` makes just that one file visible, not the rest of its directory, and appends its path inside
 the sandbox to the app's arguments. Credentials, browser profiles and the like are refused as for directories, and
-shell startup files are never writable. Apps that save by writing a temporary file and renaming it fail on `:rw`. For
+shell startup files are never writable. Apps that save by writing a temporary file and renaming it fail on `:rw`. A file whose own name ends in
+`:rw` or `:ro` needs its mode spelled out (`x:rw:ro`), and a directory with `:` in its name cannot be granted. For
 a standing grant use a directory, or the portal file chooser.
 
 Every sandbox also drops all capabilities, has its own PID, IPC and UTS namespaces, a read-only system, a minimal
@@ -216,7 +222,8 @@ matches, and a tier 4 URL or file app refuses new content that comes without one
 the version, the hashes, the tier and the release link. A release must be seen for the quarantine period before it can
 be installed (`--quarantine DAYS`). For tier 4 apps appjail records the candidate's hash when it is first seen and refuses
 the install if the content changed in the meantime. A change of repository owner or a drop in tier blocks the update.
-`--channel stable|prerelease|pinned` chooses which releases an app follows.
+`update APP --channel stable|prerelease|pinned` chooses which releases a GitHub app follows; a file or URL app has no
+releases, so it is refused there.
 
 What `update` prints per app:
 
@@ -307,8 +314,8 @@ owner change.
 |---|---|
 | `add owner/repo` | Install the latest release (or `--tag`, `--prerelease`) of a GitHub project. |
 | `add --file PATH` / `add --url URL` | Install an AppImage you give yourself; `--sha256 HEX` confirms it (tier 4). |
-| `run APP [-- ARGS]` | Run an app; `--dir PATH[:ro\|:rw]` and `--file PATH[:rw]` grant access for this run only. |
-| `list` | Installed apps, versions, sources, tiers, permissions and updates seen. |
+| `run APP [-- ARGS]` | Run an app; `--dir PATH[:ro\|:rw]` and `--file PATH[:ro\|:rw]` grant access for this run only. |
+| `list` | Installed apps, versions, sources, tiers and updates seen; `-l` adds what each is granted, `--json` is for scripts. |
 | `update [APP]` | Check, quarantine and install new versions (see [Updating](#updating)). |
 | `perms APP` | Show or change an app's permissions. |
 | `portals APP` | List or revoke the files an app was granted through the file chooser. |
@@ -327,7 +334,7 @@ owner change.
 |---|---|
 | bwrap fails with `Operation not permitted` or `setting up uid map: Permission denied` | Unprivileged user namespaces are blocked. On Ubuntu, AppArmor can restrict them (`kernel.apparmor_restrict_unprivileged_userns`); the project's CI relaxes it with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. That changes a system-wide protection, so decide for yourself whether to do it, or give bubblewrap its own AppArmor profile. |
 | An app exits after a few seconds with code 0 and no window | Its launcher starts the real app detached and exits, and the jail ends with it (VSCodium does this). `appjail perms APP --allow linger` keeps the jail until every process in it has exited; or pass the app's own wait option, e.g. `appjail run vscodium -- --wait`. |
-| `no usable Wayland session` or `Wayland socket not found` | `run` needs a Wayland compositor and `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` in the environment (not available over a plain ssh login). Apps that only speak X11 use `perms APP --display xwayland` (needs `xwayland`), or `xwayland-rootful` (needs `xwayland` and `openbox`) when no window appears, as on GNOME. |
+| `no usable Wayland session` or `Wayland socket not found` | `run` needs a Wayland compositor and `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` in the environment (not available over a plain ssh login). Command-line apps need no window: `perms APP --display none` runs them without a Wayland session at all. Apps that only speak X11 use `perms APP --display xwayland` (needs `xwayland`), or `xwayland-rootful` (needs `xwayland` and `openbox`) when no window appears, as on GNOME. |
 | An app with `network` is refused, naming `passt` | Install `passt`; the app is never put on the host network silently. |
 | An app with `network_host` is refused, naming Landlock | The kernel lacks Landlock ABI 6 (Linux 6.12 or later, with Landlock enabled). Use `network` instead, which keeps the app in a private network namespace. |
 | `GitHub API rate limit reached` | Unauthenticated requests are limited to 60 per hour per address. Set `GITHUB_TOKEN`. |
@@ -356,12 +363,81 @@ owner change.
 - x86-64 only. The GNOME and KDE portal backends have not been tested (the GTK backend and a real X11-only AppImage
   have, under headless weston; the portal dialogs themselves are not driven). Real internet IPv6 under `pasta` is
   untested; IPv6 forwarding is tested in a fake network.
+- `display = xwayland-rootful` shows the app in one window and worked on GNOME in a brief test; clipboard and drag-and-drop through
+  that window, and GPU acceleration through Xwayland, have not been verified. Real desktop D-Bus services (notification
+  daemon, MPRIS players) and tray icons that need a `-<pid>` bus name are untested too.
 - Stopping `appjail run` with SIGINT, SIGTERM or SIGHUP stops the whole jail, including `pasta`. If appjail is killed
   with SIGKILL, an app with `network` is stopped about a second later by a watcher inside its network namespace (a
   small empty directory `appjail-life-*` stays in the runtime directory).
 
-The full design is in [DESIGN.md](DESIGN.md); the reasoning behind each choice, rejected alternatives and deferred
-features are in [DECISIONS.md](DECISIONS.md).
+The full design is in [DESIGN.md](https://github.com/alberto743/appjail/blob/main/DESIGN.md); the reasoning behind each choice, rejected alternatives and deferred
+features are in [DECISIONS.md](https://github.com/alberto743/appjail/blob/main/DECISIONS.md).
+
+## Alternatives and related projects
+
+appjail covers one niche: AppImages from GitHub (or a file or URL you name), pinned by hash, each in its own
+bubblewrap jail, with updates held in quarantine. Other tools cover other parts of this; if one fits you better, use it.
+[DECISIONS.md](https://github.com/alberto743/appjail/blob/main/DECISIONS.md) says why some were not used as a base. Facts are as found on each project's page in
+November 2026; check them before relying on them.
+
+**Managing AppImages**
+
+- [AM / AppMan](https://github.com/ivan-hc/AM): shell (GPL-3.0); thousands of install scripts for AppImages and other
+  portable programs. It updates itself and fetches its scripts from `main`; sandboxing is an optional extra (`aisap`,
+  `sas`). appjail's search catalog is derived from AM's list through [appjail-db](https://github.com/alberto743/appjail-db),
+  but appjail never runs AM's scripts. AppMan is the same code installed without root.
+- [Soar](https://github.com/pkgforge/soar): Rust (MIT); package manager for static binaries and AppImages from its own
+  repositories, and for GitHub, GitLab, Codeberg and Forgejo releases; verifies checksums and signatures; delta updates;
+  x86-64, aarch64, riscv64. Has some Landlock sandboxing; no update delay found.
+- [AppManager](https://github.com/kem-a/AppManager) (kem-a): Vala/GTK (GPL-3.0); installs and manages AppImages and
+  gives each app a private home and a bubblewrap sandbox with a D-Bus proxy. The closest in spirit; it is a desktop app,
+  built around files you already have rather than pinned releases.
+- [Gear Lever](https://github.com/mijorus/gearlever): Python/GTK (GPL-3.0, Flatpak); adds AppImages to the menu and
+  updates them; a CLI since 3.0. No sandbox of its own that I found.
+- [Zap](https://github.com/srevinsaju/zap): Go (MIT); installs from GitHub releases and URLs, delta-updates through the
+  update information embedded in the AppImage. Last updated mid-2024.
+- [Bread](https://github.com/pegvin/bread) and [appimage-cli-tool](https://github.com/AppImageCrafters/appimage-cli-tool):
+  small CLIs to install, update and remove AppImages (Bread: from GitHub; optional sandbox, off by default). Last
+  updated in 2024 and 2023.
+- [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher) and
+  [appimaged](https://github.com/probonopd/go-appimage): desktop integration for AppImages you already have, no
+  sandbox.
+- [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate): the AppImage project's delta updater, driven by
+  the update information inside the AppImage. appjail ignores that information: you name the source.
+- [awesome-appimage](https://github.com/AppImageCommunity/awesome-appimage) lists more tools;
+  [Portable-Linux-Apps](https://github.com/Portable-Linux-Apps/Portable-Linux-Apps.github.io) is a browsable catalog of
+  AppImages.
+
+**Sandboxing**
+
+- [Flatpak](https://flatpak.org/) and [Flathub](https://flathub.org/): the mature route when the app is on Flathub:
+  runtimes, portals, signed remotes. appjail is for what is only released as an AppImage, and writes a `.flatpak-info`
+  solely so xdg-desktop-portal recognises its sandbox.
+- [simple-appimage-sandbox (sas)](https://github.com/Samueru-sama/simple-appimage-sandbox) (POSIX shell, GPL-3.0) and
+  [aisap](https://github.com/mgord9518/aisap) (Go, with a Zig rewrite not yet usable; MIT; early development): bubblewrap wrappers for AppImages you
+  already have. Neither fetches, pins or updates; sas leaves audio, D-Bus, network and display sockets on by default.
+- [FlatImage](https://github.com/flatimage/flatimage) (Apache-2.0): a different format, a portable image sandboxed by
+  default, not a manager of AppImages.
+- [Bubblejail](https://github.com/igo95862/bubblejail) (Python, GPL-3.0-or-later): bubblewrap sandboxes for any desktop
+  application, with profiles and a configuration GUI.
+- [Firejail](https://github.com/netblue30/firejail) (C, GPL-2.0): SUID sandbox with 900+ profiles. appjail uses
+  unprivileged bubblewrap instead.
+- Building blocks: [bubblewrap](https://github.com/containers/bubblewrap) (LGPL-2.1; what appjail drives),
+  [nsjail](https://github.com/google/nsjail) (Apache-2.0; process isolation for servers and untrusted code),
+  [Landrun](https://github.com/Zouuup/landrun) (MIT; runs a command under Landlock). appjail uses one Landlock feature
+  only.
+
+**Installing release binaries (not AppImage-specific)**
+
+- [eget](https://github.com/zyedidia/eget) (Go, MIT; checks a `.sha256` published next to the asset),
+  [bin](https://github.com/marcosnils/bin) (Go, MIT), [ubi](https://github.com/houseabsolute/ubi) (Rust;
+  `--min-age-days` skips very new releases) and [dra](https://github.com/devmatteini/dra) (Rust, MIT; can install
+  AppImages): download the right asset of a release. No sandbox.
+
+**Same name, unrelated**
+
+- [AppJail](https://github.com/DtxdF/AppJail) (BSD-3-Clause; sh and C): a framework for FreeBSD jails. This project is
+  not affiliated with it; it targets Linux AppImages and uses bubblewrap.
 
 ## Development
 
@@ -381,4 +457,4 @@ separate workflow runs every opt-in suite (real downloads) on demand and weekly.
 
 ## License
 
-[MPL-2.0](LICENSES/MPL-2.0.txt). The repository follows the [REUSE](https://reuse.software/) specification.
+[MPL-2.0](https://github.com/alberto743/appjail/blob/main/LICENSES/MPL-2.0.txt). The repository follows the [REUSE](https://reuse.software/) specification.

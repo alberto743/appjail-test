@@ -13,10 +13,11 @@ import shutil
 from dataclasses import replace
 from urllib.parse import urlsplit
 
-from . import appimage, history, jail, manifest, store, updater
-from .cmd_add import MAX_ASSET, swap_in
+from . import appimage, history, manifest, store, updater
+from .cmd_add import MAX_ASSET, NEED_SQUASHFS, swap_in
 from .cmd_desktop import refresh_after_update
-from .console import Abort, human_size
+from .console import ARROW, ARROW_NB, INDENTED_LABEL, Abort, human_size
+from .errors import JailError
 from .imagesrc import (
     DEFAULT_MAX_MIB,
     check_appimage,
@@ -30,13 +31,15 @@ from .imagesrc import (
 )
 from .permargs import granted_summary
 
-DOWNGRADE = ("EVIDENCE DOWNGRADE: tier 4 -> 5 (this app was added with a matching --sha256, the new content has none). "
+DOWNGRADE = ("EVIDENCE DOWNGRADE: tier 4 → 5 (this app was added with a matching --sha256, the new content has none). "
              "Pass --sha256 HEX with the hash the publisher gives for the new file to keep tier 4.")
 
 
 def header(run):
     m = run.m
-    run.console.out(f"{run.name}: {m.target}, installed {m.version} (installed {m.published_at}, tier {m.evidence_tier})")
+    run.console.out(f"== {run.name} ==")
+    run.console.kv("  source", m.target, INDENTED_LABEL)
+    run.console.kv("  installed", f"{m.version} (installed {m.published_at}, tier {m.evidence_tier})", INDENTED_LABEL)
 
 
 def confirm_installed_hash(run, expected):
@@ -48,29 +51,36 @@ def confirm_installed_hash(run, expected):
     if m.evidence_tier == 5:
         manifest.dump(store.manifest_path(run.name), replace(m, evidence_tier=4))
         history.record(f"tier {run.name} 5 -> 4 (--sha256 matches the installed file)")
-        run.console.out("  --sha256 matches the installed file: evidence tier 5 -> 4")
+        run.console.out("  --sha256 matches the installed file: evidence tier 5 → 4")
     else:
         run.console.out("  --sha256 matches the installed file")
     return True
 
 
 def show_diff(console, m, digest, tier, size=None):
-    console.out(f"  sha256     : {m.sha256}\n            -> {digest}" + (f"  ({human_size(size)})" if size else ""))
-    console.out(f"  evidence   : tier {m.evidence_tier} -> {tier}")
-    console.out(f"  permissions: unchanged ({granted_summary(m.permissions) or 'none'})")
+    console.kv("  sha256", m.sha256, INDENTED_LABEL)
+    console.kv("", f"{ARROW_NB}{digest}" + (f"  ({human_size(size)})" if size else ""), INDENTED_LABEL)
+    console.kv("  evidence", f"tier {m.evidence_tier} {ARROW} {tier}", INDENTED_LABEL)
+    console.kv("  permissions", f"unchanged ({granted_summary(m.permissions) or 'none'})", INDENTED_LABEL)
+
+
+def finish_update(run, record, entries, size):
+    """After the new version is in place: forget the pending candidate, record the change, report, refresh the menu entry."""
+    name, m = run.name, run.m
+    updater.clear_pending(name)
+    history.record(f"update {name} {m.version} -> {record.version} (tier {record.evidence_tier})")
+    run.console.out(f"  updated {name}: {m.version} → {record.version}, sha256 {record.sha256}, {entries} entries, {human_size(size)}")
+    refresh_after_update(name, run.console)
+    return "updated"
 
 
 def install(run, staged, stage, record):
     """Extract and swap in `staged`; the previous version is restored if anything fails."""
-    name, m = run.name, run.m
+    name = run.name
     if not run.svc.extract_ok():
-        raise Abort("install squashfs-tools (apt install squashfs-tools) and retry")
+        raise Abort(NEED_SQUASHFS)
     entries, size = swap_in(name, staged, stage, record, run.svc.extract, False)
-    updater.clear_pending(name)
-    history.record(f"update {name} {m.version} -> {record.version} (tier {record.evidence_tier})")
-    run.console.out(f"  updated {name}: {m.version} -> {record.version}, sha256 {record.sha256}, {entries} entries, {human_size(size)}")
-    refresh_after_update(name, run.console)
-    return "updated"
+    return finish_update(run, record, entries, size)
 
 
 # -- file: ---------------------------------------------------------------------------------------
@@ -85,8 +95,6 @@ def update_file(run):
             console.out("  installed from a file: there is no source to check; "
                         f"`appjail update {name} --file PATH` replaces it")
         return "current"
-    if not args.app:
-        raise Abort("--file needs an app name")
     real, st = regular_file(args.file)
     if not 0 < st.st_size <= MAX_ASSET:
         raise Abort(f"unexpected file size ({st.st_size} bytes)")
@@ -94,7 +102,7 @@ def update_file(run):
     try:
         staged = stage / "download.AppImage"
         shutil.copyfile(real, staged)
-        digest = appimage.sha256_file(staged)
+        digest = store.sha256_file(staged)
         if digest == m.sha256:
             if not confirm_installed_hash(run, expected):
                 console.out("  this is the installed file already")
@@ -104,7 +112,7 @@ def update_file(run):
             console.warn(DOWNGRADE)
             return "blocked"
         tier = check_expected(digest, expected)
-        console.out(f"  file       : {real}")
+        console.kv("  file", real, INDENTED_LABEL)
         show_diff(console, m, digest, tier, st.st_size)
         if not console.confirm(f"Replace {name} with this file?"):
             return "declined"
@@ -127,10 +135,8 @@ def update_file(run):
 
 def reference(m, pending):
     """What the server is compared with: the waiting candidate if there is one, else the installed file."""
-    if pending and "chunks" in pending:
-        return "pending", pending.get("etag"), pending.get("last_modified")
     if pending:
-        return "pending", None, None
+        return "pending", pending.get("etag"), pending.get("last_modified")
     return "installed", m.fingerprint.etag, m.fingerprint.last_modified
 
 
@@ -149,7 +155,7 @@ def probe(run, pending):
     now = (res["size"], res["chunks"])
     if now == (m.fingerprint.size, m.fingerprint.chunks):
         return "installed", res
-    if pending and "chunks" in pending and now == (pending["size"], pending["chunks"]):
+    if pending and now == (pending["size"], pending["chunks"]):
         return "pending", res
     return "new", res
 
@@ -160,6 +166,7 @@ def refresh_validators(run, res):
     f = run.m.fingerprint
     if (etag or modified) and (etag, modified) != (f.etag, f.last_modified):
         manifest.dump(store.manifest_path(run.name), replace(run.m, fingerprint=replace(f, etag=etag, last_modified=modified)))
+        history.record(f"validators {run.name}")  # otherwise `run` would report this as an edit made outside appjail
 
 
 def download_cap(m):
@@ -174,12 +181,12 @@ def fetch_candidate(run, expected):
     stage = store.new_staging_dir()
     try:
         staged, info = run.svc.download_url(m.target, stage, "download.AppImage", download_cap(m))
-    except jail.JailError as e:
+    except JailError as e:
         appimage.remove_tree(stage)
         raise Abort(str(e)) from e
     try:
-        digest = appimage.sha256_file(staged)
-        console.out(f"  downloaded : {human_size(info['size'])}, sha256 {digest}")
+        digest = store.sha256_file(staged)
+        console.kv("  downloaded", f"{human_size(info['size'])}, sha256 {digest}", INDENTED_LABEL)
         if expected is not None and digest != expected:
             raise Abort(f"sha256 mismatch: the download is {digest}, --sha256 says {expected}")
         check_appimage(staged)
@@ -191,8 +198,8 @@ def fetch_candidate(run, expected):
 
 
 def report_waiting(console, pending, due, why):
-    console.out(f"  candidate  : {pending['tag']}, first seen {pending['first_seen']}; {why}")
-    console.out(f"  quarantine : can be installed from {updater.stamp(due)}")
+    console.kv("  candidate", f"{pending['tag']}, first seen {pending['first_seen']}; {why}", INDENTED_LABEL)
+    console.kv("  quarantine", f"can be installed from {updater.stamp(due)}", INDENTED_LABEL)
     return "waiting"
 
 
@@ -205,8 +212,8 @@ def update_url(run):
     if confirm_installed_hash(run, expected):
         return "current"
     pending = updater.load_pending(name)
-    if pending and not updater.pending_image(name).is_file():
-        pending = None
+    if pending and not ({"sha256", "chunks"} <= set(pending) and updater.pending_image(name).is_file()):
+        pending = None  # not a complete URL candidate: it starts over
         updater.clear_pending(name)
     where, res = probe(run, pending)
     if where == "installed":
@@ -268,8 +275,8 @@ def start_quarantine(run, stage, staged, digest, info, expected):
     days = run.args.quarantine
     if days > 0:
         due = updater.quarantine_ends(run.now.replace(microsecond=0), days)
-        run.console.out(f"  quarantine : first seen {updater.stamp(run.now)}; can be installed from {updater.stamp(due)} "
-                        f"({days} days; --quarantine DAYS to change)")
+        run.console.kv("  quarantine", f"first seen {updater.stamp(run.now)}; can be installed from {updater.stamp(due)} "
+                       f"({days} days; --quarantine DAYS to change)", INDENTED_LABEL)
         return "waiting"
     return conclude(run, stage, staged, digest, info, expected)
 
@@ -277,7 +284,7 @@ def start_quarantine(run, stage, staged, digest, info, expected):
 def install_pending(run, pending, expected):
     """The quarantine is over and the server still serves the waiting candidate: install the file kept on disk."""
     image = updater.pending_image(run.name)
-    if appimage.sha256_file(image) != pending["sha256"]:
+    if store.sha256_file(image) != pending["sha256"]:
         updater.clear_pending(run.name)
         raise Abort("the stored candidate does not match its recorded hash; it was dropped, run update again")
     if not run.console.confirm(f"Install {pending['tag']} (kept since {pending['first_seen']})?"):

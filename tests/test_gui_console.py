@@ -31,7 +31,7 @@ def test_out_is_cleaned_and_queued():
     c = GuiConsole(events)
     c.out("hi \x1b[31mred\x1b[0m")
     c.warn("careful")
-    assert [events.get_nowait() for _ in range(2)] == [("out", "hi red"), ("out", "WARNING: careful")]
+    assert [events.get_nowait() for _ in range(2)] == [("out", "hi red"), ("out", "! warning: careful")]
 
 
 def test_confirm_default_no_and_review():
@@ -120,7 +120,6 @@ def test_rows_marks_unreadable_manifest(h):
     p.parent.mkdir(parents=True)
     p.write_text("not toml [")
     assert "unreadable" in apps.rows()[0][5]
-
 
 
 def test_rows_shows_granted_portal_interfaces(h):

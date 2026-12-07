@@ -20,7 +20,7 @@ import struct
 import tempfile
 from pathlib import Path
 
-from .jail import RunError
+from .errors import RunError
 
 MANAGER = "wp_security_context_manager_v1"
 SANDBOX_ENGINE = "appjail"
@@ -97,13 +97,6 @@ def host_socket_path(host_env):
     if not path.is_socket():
         raise RunError(f"Wayland socket not found: {path}")
     return path
-
-
-def advertised(host_env):
-    """Interface names the compositor offers (a connection that only reads the registry)."""
-    sock, _, found = _connect(host_env)
-    sock.close()
-    return set(found)
 
 
 def _collect(obj, opcode, payload, found):

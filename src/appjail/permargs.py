@@ -7,14 +7,15 @@ import os
 from pathlib import Path
 
 from . import grants, jail, landlock, manifest
-from .console import Abort
+from .console import ARROW, Abort
+from .valid import display_size
 
 PERMISSION_FLAGS = manifest.BOOL_PERMS
 
 
 def show_permissions(console, perms):
     """The permission summary of an install, with the warnings for grants that deserve one."""
-    console.out("Permissions: " + granted_summary(perms))
+    console.kv("Permissions", granted_summary(perms))
     warn_sensitive_dbus(console, perms.dbus_filter)
     warn_owned_dbus(console, perms.dbus_own)
     warn_privileged_portals(console, perms.portal_interfaces)
@@ -37,7 +38,8 @@ def dirs_from_args(specs, home=None, cwd=None):
 
 
 def files_from_args(specs, cwd=None):
-    """Absolute, existing regular files for --file options (PATH or PATH:rw); symlinks are resolved at launch."""
+    """Absolute, existing regular files for --file options (PATH, PATH:ro or PATH:rw), each with an explicit mode so a
+    file named like a suffix is never re-split later; what the path really names is checked at launch."""
     cwd = Path(cwd or Path.cwd())
     out = []
     for spec in specs:
@@ -45,7 +47,7 @@ def files_from_args(specs, cwd=None):
         full = Path(os.path.normpath(cwd / path))
         if not full.is_file():
             raise Abort(f"--file {spec}: not a regular file")
-        out.append(f"{full}:rw" if mode else str(full))
+        out.append(f"{full}:{'rw' if mode else 'ro'}")
     return tuple(out)
 
 
@@ -85,11 +87,10 @@ def warn_owned_dbus(console, names):
 
 
 def require_network_isolation(perms):
-    """What keeps a networked app off the host's own services, checked when the permission is granted rather than at
-    the first launch: pasta for `network`, Landlock (abstract unix sockets) for `network_host`."""
+    """Refuse a network grant that cannot be isolated, at grant time: pasta for `network`, Landlock for `network_host`."""
     if perms.network_host and not landlock.available():
         raise Abort(landlock.NEEDED_FOR_NETWORK_HOST)
-    if perms.network and not perms.network_host and not jail.find_pasta():
+    if perms.pasta and not jail.find_pasta():
         raise Abort("network access runs the app in a private network namespace made by pasta, which is not installed "
                     "(package passt, e.g. `apt install passt`). Install it, or use --allow network_host to give the "
                     "app the host's own network, localhost services included.")
@@ -99,22 +100,46 @@ def permissions_from_args(args):
     allowed = set(args.allow)
     if args.portal and "portals" not in allowed:
         raise Abort("--portal needs --allow portals")
+    try:
+        display_size(args.display_size, "--display-size")
+    except manifest.ManifestError as e:
+        raise Abort(str(e)) from e
     return manifest.Permissions(
         portal_interfaces=portals_from_args(args.portal),
         dirs=dirs_from_args(args.dir), dbus_filter=dbus_from_args(args.dbus),
         dbus_own=dbus_from_args(args.dbus_own, check=grants.check_dbus_own, flag="--dbus-own"),
         network="network" in allowed or "network_host" in allowed, network_host="network_host" in allowed,
         portals="portals" in allowed, userns="userns" in allowed, linger="linger" in allowed,
-        audio=not args.no_audio, gpu=not args.no_gpu,
+        audio="audio" in allowed, gpu="gpu" in allowed,
         display=args.display, display_size=args.display_size,
     )
 
 
 def granted_summary(p):
-    """`key=value` for every permission that is granted, comma-separated (empty when nothing is)."""
-    return ", ".join(f"{k}={v}" for k, v in vars(p).items() if v not in ((), False) and (k != "display_size" or p.rootful))
+    """What an app is granted on one line: `grants: audio, gpu; display: wayland; dirs: ...`."""
+    return "; ".join(f"{label}: {text}" for label, text in permission_lines(p))
 
 
-def describe_permissions(p):
-    return ", ".join([f"{k}={getattr(p, k)}" for k in PERMISSION_FLAGS] + [f"display={p.display}"]
-                     + ([f"display_size={p.display_size}"] if p.rootful else []) + [f"dir={d}" for d in p.dirs] + [f"dbus={n}" for n in p.dbus_filter] + [f"dbus-own={n}" for n in p.dbus_own] + [f"portal={n}" for n in p.portal_interfaces]) or "none"
+def permission_lines(p):
+    """What an app is granted, one (label, text) per line: the flags and the display always, the lists when not empty."""
+    display = p.display + (f" {p.display_size}" if p.rootful else "")
+    lines = [("grants", ", ".join(k for k in PERMISSION_FLAGS if getattr(p, k)) or "none"), ("display", display)]
+    for label, values in (("dirs", p.dirs), ("dbus", p.dbus_filter), ("dbus-own", p.dbus_own), ("portals", p.portal_interfaces)):
+        if values:
+            lines.append((label, ", ".join(values)))
+    return lines
+
+
+def permission_changes(old, new):
+    """What differs between two Permissions, as (label, text) lines: `no → yes` for a value, `+ x` / `- x` for a list."""
+    lines = []
+    for k in PERMISSION_FLAGS:
+        if getattr(old, k) != getattr(new, k):
+            lines.append((k, f"{'yes' if getattr(old, k) else 'no'} {ARROW} {'yes' if getattr(new, k) else 'no'}"))
+    for k in ("display", "display_size"):
+        if getattr(old, k) != getattr(new, k):
+            lines.append((k.replace("_", "-"), f"{getattr(old, k)} {ARROW} {getattr(new, k)}"))
+    for label, a, b in (("dirs", old.dirs, new.dirs), ("dbus", old.dbus_filter, new.dbus_filter),
+                        ("dbus-own", old.dbus_own, new.dbus_own), ("portals", old.portal_interfaces, new.portal_interfaces)):
+        lines += [(label, f"+ {x}") for x in b if x not in a] + [(label, f"- {x}") for x in a if x not in b]
+    return lines

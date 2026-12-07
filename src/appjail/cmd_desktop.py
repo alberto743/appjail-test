@@ -6,12 +6,11 @@
 import shutil
 
 from . import desktop, manifest, store
-from .console import Abort
+from .console import ARROW, INDENTED_LABEL, Abort
 
 
 def _check(name):
-    if not manifest.NAME_RE.fullmatch(name or "!"):
-        raise Abort("invalid app name")
+    manifest.check_name(name)
     if not store.manifest_path(name).is_file():
         raise Abort(f"unknown app '{name}'")
     if not store.root_path(name).is_dir():
@@ -19,9 +18,8 @@ def _check(name):
 
 
 def file_type_state(name, fields=None):
-    """(offered, ignored, registered, rw, has_entry) of an app: what it declares and passes the filter, what it declares
-    and does not, and what its installed entry registers (empty, read-only, when there is no entry). `fields`: the app's
-    own .desktop fields when the caller has read them already."""
+    """(offered, ignored, registered, rw, has_entry): the types the app declares that pass the filter and that do not, and
+    what its installed entry registers. `fields`: the app's .desktop fields, if the caller has them already."""
     fields = desktop.read_app_desktop(store.root_path(name)) if fields is None else fields
     offered, ignored = desktop.split_mimes(fields.get("MimeType"))
     state = desktop.installed_state(name)
@@ -34,13 +32,13 @@ def show_file_types(name, console):
     if not has_entry:
         console.out(f"{name} has no menu entry.")
     else:
-        console.out("Icon       : " + desktop.icon_status(name, store.root_path(name)))
+        console.kv("Icon", desktop.icon_status(name, store.root_path(name)))
         mode = "read-write" if rw else "read-only"
-        console.out("Registered : " + (f"{', '.join(registered)} ({mode})" if registered else "none (launcher only)"))
-    console.out("Offered    : " + (", ".join(m + (" *" if m in registered else "") for m in offered) or "none"))
+        console.kv("Registered", f"{', '.join(registered)} ({mode})" if registered else "none (launcher only)")
+    console.kv("Offered", ", ".join(m + (" *" if m in registered else "") for m in offered) or "none")
     if registered and offered:
-        console.out("             (* = registered)")
-    console.out("Not offered: " + (", ".join(ignored) or "none"))
+        console.kv("", "(* = registered)")
+    console.kv("Not offered", ", ".join(ignored) or "none")
 
 
 def _select(console, declared, args, current, yes):
@@ -71,35 +69,37 @@ def _select(console, declared, args, current, yes):
     return [declared[int(p) - 1] for p in dict.fromkeys(picks)]
 
 
-def install_entry(name, console, args, yes=False, ask=True):
-    """Show what the entry will say, ask, then write it. `args` carries mime, mime_all and rw."""
+def install_entry(name, console, args, yes=False):
+    """Show what the entry will say, ask unless `yes`, then write it. `args` carries mime, mime_all and rw."""
     _check(name)
+    if not manifest.load(store.manifest_path(name)).permissions.windowed:
+        raise Abort(f"{name} has display = none: it has no window, so a menu entry would start it invisibly")
     root = store.root_path(name)
     fields = desktop.read_app_desktop(root)
     declared, ignored, current, was_rw, has_entry = file_type_state(name, fields)
-    mimes = _select(console, declared, args, current if has_entry else None, yes or not ask)
+    mimes = _select(console, declared, args, current if has_entry else None, yes)
     rw = bool(args.rw) or bool(was_rw and not args.mime and not args.mime_all)
     shown = desktop.display_fields(fields, name)
-    console.out(f"Menu entry : {shown['Name']} (appjail) -> {' '.join(desktop.launcher_argv())} {'open' if mimes else 'run'} {name}")
-    console.out("File types : " + (", ".join(mimes) + (" (read-write)" if rw else " (read-only)") if mimes else "none (launcher only)"))
+    console.kv("Menu entry", f"{shown['Name']} (appjail) {ARROW} {' '.join(desktop.launcher_argv())} {'open' if mimes else 'run'} {name}")
+    console.kv("File types", ", ".join(mimes) + (" (read-write)" if rw else " (read-only)") if mimes else "none (launcher only)")
     if ignored:
-        console.out("Not offered: " + ", ".join(ignored))
+        console.kv("Not offered", ", ".join(ignored))
     if rw and mimes:
         console.warn("read-write: the app may change the opened file, but an app that saves by writing a new file and renaming it will fail")
-    if ask and not yes and not console.confirm("Write the menu entry?", default=True):
+    if not yes and not console.confirm("Write the menu entry?", default=True):
         raise Abort("cancelled")
     try:
         path, size, note = desktop.install(name, root, mimes, rw)
     except desktop.DesktopError as e:
         raise Abort(str(e)) from e
-    console.out(f"Entry      : {path}")
-    console.out("Icon       : " + (f"{size} PNG" if size else "none"))
+    console.kv("Entry", path)
+    console.kv("Icon", f"{size} PNG" if size else "none")
     if note:
-        console.out(f"note: {note}")
+        console.note(note)
     if size and not shutil.which(desktop.ICON_CACHE_TOOL):
-        console.out("note: gtk-update-icon-cache (libgtk-3-bin) is not installed; the icon may appear only after the next login")
+        console.note("gtk-update-icon-cache (libgtk-3-bin) is not installed; the icon may appear only after the next login")
     if mimes and not shutil.which(desktop.DESKTOP_DB_TOOL):
-        console.out("note: update-desktop-database (desktop-file-utils) is not installed; the file types may appear after the next login")
+        console.note("update-desktop-database (desktop-file-utils) is not installed; the file types may appear after the next login")
 
 
 def cmd_desktop(args, console):
@@ -121,8 +121,7 @@ def cmd_desktop(args, console):
         show_file_types(name, console)
         return
     if args.remove:
-        if not manifest.NAME_RE.fullmatch(name):
-            raise Abort("invalid app name")
+        manifest.check_name(name)
         console.out(f"Removed the menu entry of {name}." if desktop.remove(name) else f"{name} has no menu entry.")
         return
     install_entry(name, console, args, yes=args.yes)
@@ -139,14 +138,14 @@ def refresh_after_update(name, console):
     try:
         _, _, note = desktop.install(name, store.root_path(name), kept, rw)
     except desktop.DesktopError as e:
-        console.out(f"  menu entry not refreshed: {e}")
+        console.kv("  menu entry", f"not refreshed: {e}", INDENTED_LABEL)
         return
     if note:
-        console.out(f"  menu entry: {note}")
+        console.kv("  menu entry", note, INDENTED_LABEL)
     if dropped := [m for m in mimes if m not in declared]:
-        console.out(f"  menu entry: no longer offered by the app: {', '.join(dropped)}")
+        console.kv("  menu entry", f"no longer offered by the app: {', '.join(dropped)}", INDENTED_LABEL)
     if new := [m for m in declared if m not in mimes]:
-        console.out(f"  menu entry: new file types offered: {', '.join(new)} (`appjail desktop {name} --mime TYPE` to register)")
+        console.kv("  menu entry", f"new file types offered: {', '.join(new)} (`appjail desktop {name} --mime TYPE` to register)", INDENTED_LABEL)
 
 
 def forget(name, console):
@@ -154,5 +153,5 @@ def forget(name, console):
     if desktop.remove(name):
         console.out("Removed the menu entry.")
         if desktop.mimeapps_mentions(name):
-            console.out(f"note: your mimeapps.list still names appjail-{name}.desktop; desktops ignore a missing entry, "
-                        "you can delete the line")
+            console.note(f"your mimeapps.list still names appjail-{name}.desktop; desktops ignore a missing entry, "
+                         "you can delete the line")

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from . import catalog, github, index, indexstore, jail, manifest, store
 from .catalog import IndexProblem
 from .console import Abort, human_size
+from .errors import JailError
 from .imagesrc import regular_file
 
 
@@ -18,20 +19,27 @@ def add_hint(source):
     if kind not in catalog.INSTALLABLE:
         return "(no resolver for this forge yet: appjail add cannot install it)"
     if kind == "github":
-        return f"->  appjail add {target}"
-    return f"->  appjail add --url {target}"
+        return f"appjail add {target}"
+    return f"appjail add --url {target}"
 
 
 def cmd_search(args, console):
     hits, total, searched = index.search(args.keywords, limit=args.limit if not args.all else 10 ** 9)
     many = len(searched) > 1
+    if args.json:
+        console.json({"total": total, "searched": list(searched), "hits": [
+            {"name": h.name, "description": h.description, "source": h.source, "note": h.note, "catalog": h.catalog,
+             "add": add_hint(h.source) if h.source else None} for h in hits]})
+        return
     console.out(f"{total} match(es) in {', '.join(searched)}" + (f", showing {len(hits)}" if len(hits) < total else ""))
     for h in hits:
-        console.out(f"{h.name}: {h.description}" + (f"   [{h.catalog}]" if many else ""))
+        console.out()
+        console.out(f"{h.name}  -  {h.description}" + (f"   [{h.catalog}]" if many else ""))
         if h.source:
-            console.out(f"    source {h.source}   {add_hint(h.source)}")
+            console.kv("    source", h.source)
+            console.kv("    add", add_hint(h.source))
         if h.note:
-            console.out(f"    ({h.note})")
+            console.kv("    note", h.note)
     if hits:
         console.out("A hit is only a suggestion: check the owner and repository yourself before `appjail add`.")
 
@@ -66,7 +74,7 @@ def download_catalog(url, download_url, console):
             return path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as e:
             raise IndexProblem(f"cannot read the downloaded catalog as UTF-8 text: {e}") from e
-    except jail.JailError as e:
+    except JailError as e:
         raise IndexProblem(str(e)) from e
     finally:
         shutil.rmtree(stage, ignore_errors=True)
@@ -131,9 +139,9 @@ def show_diff(console, since, d):
         if names:
             console.out(f"  {label}: " + ", ".join(names[:15]) + (f", … (+{len(names) - 15})" if len(names) > 15 else ""))
     for name, a, b in d.owner_changed:
-        console.warn(f"OWNER CHANGE for {name}: {a} -> {b}. Check this before adding it.")
+        console.warn(f"OWNER CHANGE for {name}: {a} → {b}. Check this before adding it.")
     for name, a, b in d.source_changed[:20]:
-        console.out(f"  source changed: {name}: {a} -> {b}")
+        console.out(f"  source changed: {name}: {a} → {b}")
     if len(d.source_changed) > 20:
         console.out(f"  … and {len(d.source_changed) - 20} more source changes")
 
@@ -159,7 +167,7 @@ def cmd_index_update(args, console, client=None, download_url=jail.download_url,
             text, commit = fetch_text(source, args, console, client, download_url)
             review_and_install(source, text, console, now, commit)
         except (IndexProblem, Abort) as e:
-            console.out(f"{name}: {e}")
+            console.error(f"{name}: {e}")
             status = 1
     return status
 
@@ -174,11 +182,11 @@ def cmd_index_add(args, console, download_url=jail.download_url, now=None):
         except manifest.ManifestError as e:
             raise Abort(f"--url: {e}") from e
         source = indexstore.Source(name, "url", url)
-        console.out(f"Catalog URL: {url} (host {urlsplit(url).hostname})")
+        console.kv("Catalog URL", f"{url} (host {urlsplit(url).hostname})")
     else:
         real, _ = regular_file(args.file)
         source = indexstore.Source(name, "file", str(real))
-        console.out(f"Catalog file: {real}")
+        console.kv("Catalog file", real)
     console.warn("a catalog only suggests repositories; nothing in it is trusted or run")
     text, _ = fetch_text(source, args, console, None, download_url)
     review_and_install_new(source, text, console, now)
@@ -217,14 +225,20 @@ def cmd_index_rollback(args, console):
     console.out(f"Index source '{name}' rolled back from {a['sha256'][:12]} to {b['sha256'][:12]}.")
 
 
-def cmd_index_status(console):
+def cmd_index_status(console, as_json=False):
+    if as_json:
+        console.json([{"name": s.name, "kind": s.kind, "location": s.location,
+                       "current": indexstore.current(s.name), "previous": indexstore.previous(s.name)}
+                      for s in indexstore.sources().values()])
+        return
     for source in indexstore.sources().values():
         cur, prev = indexstore.current(source.name), indexstore.previous(source.name)
         where = f"github:{source.location}" if source.kind == "repo" else source.location
         console.out(f"{source.name} ({source.kind}: {where})")
         if cur:
-            console.out(f"    current: {cur['sha256'][:12]}, revision {cur['revision'][:72] or '-'}, updated {cur['updated']}"
-                        + (f", commit {cur['commit'][:12]}" if cur.get("commit") else "")
-                        + (f"; previous: {prev['sha256'][:12]}" if prev else ""))
+            console.kv("    current", f"{cur['sha256'][:12]}, revision {cur['revision'][:72] or '-'}, updated {cur['updated']}"
+                       + (f", commit {cur['commit'][:12]}" if cur.get("commit") else ""))
+            if prev:
+                console.kv("    previous", prev["sha256"][:12])
         else:
-            console.out("    no catalog yet; run `appjail index update " + source.name + "`")
+            console.kv("    current", "no catalog yet; run `appjail index update " + source.name + "`")

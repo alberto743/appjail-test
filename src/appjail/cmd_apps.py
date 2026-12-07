@@ -20,12 +20,14 @@ from . import (
     updater,
 )
 from .cmd_desktop import forget
-from .console import Abort
+from .console import Abort, human_size
+from .errors import RunError
 from .permargs import (
     PERMISSION_FLAGS,
     dbus_from_args,
-    describe_permissions,
     dirs_from_args,
+    permission_changes,
+    permission_lines,
     portals_from_args,
     require_network_isolation,
     warn_owned_dbus,
@@ -37,12 +39,13 @@ from .permargs import (
 def cmd_tools(args, console, download=jail.download):
     names = sorted(tools.TOOLS)
     if args.tools_command == "status":
-        for n in names:
-            console.out(f"{n}: {tools.status(n)}  ({tools.TOOLS[n].purpose})")
+        console.table(("TOOL", "STATUS", "PURPOSE"), [(n, tools.status(n), tools.TOOLS[n].purpose) for n in names], max_width=70)
         return
     tool = tools.TOOLS[args.tool]
-    console.out(f"{tool.name}: {tool.url}")
-    console.out(f"  size {tool.size} bytes, sha256 {tool.sha256} (pinned in appjail's source)")
+    console.kv("Tool", f"{tool.name} ({tool.purpose})")
+    console.kv("URL", tool.url)
+    console.kv("Size", f"{human_size(tool.size)} ({tool.size} bytes)")
+    console.kv("sha256", f"{tool.sha256} (pinned in appjail's source)")
     if not console.confirm("Download it in a network-only jail and keep it only if it matches?"):
         raise Abort("cancelled")
     try:
@@ -53,8 +56,8 @@ def cmd_tools(args, console, download=jail.download):
 
 
 def cmd_history(args, console):
-    if args.app and not manifest.NAME_RE.fullmatch(args.app):
-        raise Abort("invalid app name")
+    if args.app:
+        manifest.check_name(args.app)
     lines = history.log(args.app, args.limit)
     if not lines:
         console.out("No recorded history (git is missing, or the config directory is part of your own repository).")
@@ -62,56 +65,83 @@ def cmd_history(args, console):
         console.out(line)
 
 
-def list_line(name, m):
-    """The one line `list` prints for an app."""
-    p = m.permissions
-    granted = [k for k in PERMISSION_FLAGS if getattr(p, k)] + [f"display={p.display}"]
+def list_row(name, m):
+    """The table row `list` prints for an app: name, version, source, tier, channel (blank when stable), update seen."""
     pending = updater.load_pending(name)
-    return (f"{name}  {m.version}  {m.source}  tier {m.evidence_tier}  [{', '.join(granted)}]"
-            + (f"  dirs: {', '.join(p.dirs)}" if p.dirs else "")
-            + (f"  dbus: {', '.join(p.dbus_filter)}" if p.dbus_filter else "")
-            + (f"  dbus-own: {', '.join(p.dbus_own)}" if p.dbus_own else "")
-            + (f"  portals: {', '.join(p.portal_interfaces)}" if p.portal_interfaces else "")
-            + (f"  channel: {m.channel}" if m.channel != "stable" else "")
-            + (f"  (update seen: {pending['tag']})" if pending else ""))
+    return (name, m.version, m.source, str(m.evidence_tier), "" if m.channel == "stable" else m.channel,
+            pending["tag"] if pending else "")
 
 
-def cmd_list(console):
+def list_details(m):
+    """The lines `list --long` prints under an app: what it is granted."""
+    return [f"{label}: {text}" for label, text in permission_lines(m.permissions)]
+
+
+def list_json(name, m):
+    """One app as plain data: the pins and what it is granted."""
+    p = m.permissions
+    perms = {k: getattr(p, k) for k in PERMISSION_FLAGS}
+    perms.update(display=p.display, dirs=list(p.dirs), dbus=list(p.dbus_filter), dbus_own=list(p.dbus_own),
+                 portal_interfaces=list(p.portal_interfaces))
+    if p.rootful:
+        perms["display_size"] = p.display_size
+    pending = updater.load_pending(name)
+    return {"name": name, "version": m.version, "source": m.source, "tier": m.evidence_tier, "channel": m.channel,
+            "update_seen": pending["tag"] if pending else None, "permissions": perms}
+
+
+def cmd_list(console, long=False, as_json=False):
     names = updater.installed()
+    if as_json:
+        apps = []
+        for name in names:
+            try:
+                apps.append(list_json(name, manifest.load(store.manifest_path(name))))
+            except (manifest.ManifestError, OSError) as e:
+                apps.append({"name": name, "error": f"unreadable manifest ({e})"})
+        console.json(apps)
+        return
     if not names:
         console.out("No apps installed.")
-    for app, path in desktop.dangling():
-        console.out(f"note: menu entry of the missing app '{app}': {path} (`appjail desktop --prune` deletes it)")
+    rows, details = [], {}
     for name in names:
         try:
             m = manifest.load(store.manifest_path(name))
         except (manifest.ManifestError, OSError) as e:
-            console.out(f"{name}: unreadable manifest ({e})")
+            rows.append((name, "", f"(unreadable manifest: {e})", "", "", ""))
             continue
-        console.out(list_line(name, m))
+        rows.append(list_row(name, m))
+        details[name] = list_details(m)
+    if rows:
+        console.table(("NAME", "VERSION", "SOURCE", "TIER", "CHANNEL", "UPDATE"), rows, max_width=60)
+    if long:
+        for name, lines in details.items():
+            console.out()
+            console.out(name)
+            for line in lines:
+                console.item(line)
+    for app, path in desktop.dangling():
+        console.note(f"menu entry of the missing app '{app}': {path} (`appjail desktop --prune` deletes it)")
 
 
 def revoke_portal_grants(name, mpath, console):
-    """Drop the app's document-portal grants and its other remembered portal decisions (camera, location, ...), so a
-    later app with the same name starts with none; only worth a note when the app had portals and the store is
-    unreachable."""
+    """Drop the app's document-portal grants and other remembered portal decisions, so a later app with the same name
+    starts with none. Only noted when the app had portals and the store is unreachable."""
     app = portal.app_id(name)
     try:
         portal.revoke_documents(app, os.environ, portal.granted_documents(app, os.environ))
         portal.forget_permissions(app, os.environ)
-    except jail.RunError as e:
+    except RunError as e:
         try:
             had_portals = manifest.load(mpath).permissions.portals
         except (manifest.ManifestError, OSError):
             had_portals = False
         if had_portals:
-            console.out(f"note: document-portal grants were not revoked ({e}); see `appjail portals`")
+            console.note(f"document-portal grants were not revoked ({e}); see `appjail portals`")
 
 
 def cmd_remove(args, console):
-    name = args.app
-    if not manifest.NAME_RE.fullmatch(name):
-        raise Abort("invalid app name")
+    name = manifest.check_name(args.app)
     mpath, adir = store.manifest_path(name), store.app_dir(name)
     if not mpath.exists() and not adir.exists():
         raise Abort(f"unknown app '{name}'")
@@ -206,8 +236,8 @@ def warn_new_grants(console, old, new):
 
 
 def cmd_perms(args, console):
-    name = args.app
-    if not manifest.NAME_RE.fullmatch(name) or not store.manifest_path(name).is_file():
+    name = manifest.check_name(args.app)
+    if not store.manifest_path(name).is_file():
         raise Abort(f"unknown app '{name}'")
     m = manifest.load(store.manifest_path(name))
     p = m.permissions
@@ -217,14 +247,17 @@ def cmd_perms(args, console):
         changes["dirs"] = dirs
     bus_and_portal_changes(args, p, changes)
     if not changes:
-        console.out(f"{name}: {describe_permissions(p)}")
+        console.out(f"{name} permissions")
+        for label, text in permission_lines(p):
+            console.kv("  " + label, text, width=10)
         return
     new = replace(m, permissions=replace(p, **changes))
     manifest.validate(new)
     if new.permissions.network != p.network or new.permissions.network_host != p.network_host:
         require_network_isolation(new.permissions)
-    console.out(f"{name} before: {describe_permissions(p)}")
-    console.out(f"{name} after : {describe_permissions(new.permissions)}")
+    console.out(f"{name} permissions")
+    for label, text in permission_changes(p, new.permissions):
+        console.kv("  " + label, text, width=10)
     warn_new_grants(console, p, new.permissions)
     if not args.yes and not console.confirm("Save these permissions?"):
         raise Abort("cancelled")

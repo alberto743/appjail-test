@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alberto P
 # SPDX-License-Identifier: MPL-2.0
 
-import json
 import os
 import shutil
 import socket
@@ -14,9 +13,7 @@ from pathlib import Path
 import pytest
 
 from appjail import (
-    appimage,
     jail,
-    landlock,
     linger,
     manifest,
     runner,
@@ -24,31 +21,21 @@ from appjail import (
     seccomp,
     store,
 )
-from appjail.jail import RunError
+from appjail.errors import RunError
 
 from .helpers import (
-    FACTS,
     NO_RESTRICTION,
+    Extractor,
     build,
     install,
     integration,
+    needs_pasta,
     outside_dir,
     pairs,
-    run_in_jail,
     wait_for,
 )
 
 SHA = "a" * 64
-
-
-
-
-
-
-
-
-
-
 
 
 # -- argument builder (pure) ------------------------------------------------------------
@@ -144,12 +131,13 @@ def test_dirs_map_into_private_home(sandbox, runtime, monkeypatch):
     (fake_home / "Docs").mkdir(parents=True)
     (fake_home / "Out").mkdir()
     shared = outside_dir()
-    kw = build(sandbox, runtime, dirs=("~/Docs", "~/Out:rw", shared))
-    kw["host_home"] = fake_home
-    args = runtimejail.runtime_args(**kw)
-    assert (str(fake_home / "Docs"), "/home/app/Docs") in pairs(args, "--ro-bind")
-    assert (str(fake_home / "Out"), "/home/app/Out") in pairs(args, "--bind")
-    assert (shared, shared) in pairs(args, "--ro-bind")
+    with runtimejail.Grants(("~/Docs", "~/Out:rw", shared), (), fake_home) as opened:
+        assert [(g.real, g.dest, g.rw) for g in opened.items] == [
+            (str(fake_home / "Docs"), "/home/app/Docs", False), (str(fake_home / "Out"), "/home/app/Out", True), (shared, shared, False)]
+        docs, out, other = opened.fds
+        args = runtimejail.runtime_args(**build(sandbox, runtime), binds=opened.args())
+        assert pairs(args, "--ro-bind-fd") == [(str(docs), "/home/app/Docs"), (str(other), shared)]
+        assert pairs(args, "--bind-fd") == [(str(out), "/home/app/Out")]
 
 
 @pytest.mark.parametrize("base", ["/tmp", "/var/tmp"])
@@ -162,7 +150,7 @@ def test_shared_temp_dirs_refused_after_symlink_resolution(sandbox, runtime, bas
     try:
         (fake_home / "scratch").symlink_to(target)
         with pytest.raises(RunError, match="shared by every program"):
-            runtimejail.dir_binds(["~/scratch"], fake_home)
+            runtimejail.Grants(["~/scratch"], (), fake_home)
     finally:
         os.rmdir(target)
 
@@ -172,36 +160,38 @@ def test_a_single_file_in_tmp_can_still_be_granted(sandbox):
     fd, path = tempfile.mkstemp(prefix="appjail-test-", dir="/tmp")
     os.close(fd)
     try:
-        args, dests = runtimejail.file_binds([path], sandbox)
-        assert dests == [path] and (path, path) in pairs(args, "--ro-bind")
+        with runtimejail.Grants((), [path], sandbox) as opened:
+            assert opened.file_dests == [path] and opened.items[0].real == path
     finally:
         os.unlink(path)
 
 
 def test_missing_granted_dir_is_an_error(sandbox, runtime):
-    kw = build(sandbox, runtime, dirs=("~/NoSuchDir",))
-    kw["host_home"] = sandbox
     with pytest.raises(RunError, match="does not exist"):
-        runtimejail.runtime_args(**kw)
+        runtimejail.Grants(("~/NoSuchDir",), (), sandbox)
+
+
+def test_a_granted_dir_must_be_a_directory(sandbox):
+    (sandbox / "plain").write_text("x")
+    with pytest.raises(RunError, match="not a directory"):
+        runtimejail.Grants(("~/plain",), (), sandbox)
 
 
 @pytest.mark.parametrize("what", ["home", "parent"])
-def test_dirs_cannot_expose_the_whole_home(sandbox, runtime, what):
-    kw = build(sandbox, runtime, dirs=(str(sandbox if what == "home" else sandbox.parent),))
-    kw["host_home"] = sandbox
+def test_dirs_cannot_expose_the_whole_home(sandbox, what):
     with pytest.raises(RunError, match="whole home"):
-        runtimejail.runtime_args(**kw)
+        runtimejail.Grants((str(sandbox if what == "home" else sandbox.parent),), (), sandbox)
 
 
 @pytest.mark.parametrize("where", ["data", "config", "inside_data", "parent_of_data"])
-def test_dirs_cannot_expose_appjail_itself(sandbox, runtime, where):
+def test_dirs_cannot_expose_appjail_itself(sandbox, where):
     store.data_dir().mkdir(parents=True)
     store.config_dir().mkdir(parents=True)
     (store.data_dir() / "apps").mkdir()
     path = {"data": store.data_dir(), "config": store.config_dir(), "inside_data": store.data_dir() / "apps",
             "parent_of_data": store.data_dir().parent}[where]
     with pytest.raises(RunError, match="appjail's own data"):
-        runtimejail.runtime_args(**build(sandbox, runtime, dirs=(str(path),)))
+        runtimejail.Grants((str(path),), (), Path.home())
 
 
 @pytest.mark.parametrize("perms,match", [
@@ -324,358 +314,32 @@ def test_missing_or_hostile_wayland_socket(sandbox, runtime):
         runtimejail.runtime_args(**kw)
 
 
-# -- prepare: pin verification and re-extraction -----------------------------------------
-
-
-
-
-class Extractor:
-    def __init__(self):
-        self.calls = 0
-
-    def __call__(self, image, dest, fallback=False):
-        self.calls += 1
-        (Path(dest) / "usr").mkdir(parents=True)
-        (Path(dest) / "AppRun").write_text("#!/bin/sh\n")
-        return 1, 1
-
-
-def test_unknown_app(sandbox):
-    with pytest.raises(RunError, match="unknown app"):
-        runner.prepare("ghost")
-
-
-def test_tampered_appimage_refused_before_anything_runs(sandbox):
-    install(sandbox, sha="b" * 64)
-    ex = Extractor()
-    with pytest.raises(RunError, match="does not match the pinned sha256"):
-        runner.prepare("app", extract=ex, say=lambda *_: None)
-    assert ex.calls == 0 and not store.root_path("app").exists()
-
-
-def test_extracts_once_then_reuses_the_tree(sandbox):
-    digest = install(sandbox)
-    ex = Extractor()
-    runner.prepare("app", extract=ex, say=lambda *_: None)
-    runner.prepare("app", extract=ex, say=lambda *_: None)
-    assert ex.calls == 1
-    assert store.root_marker("app").read_text().strip() == digest
-
-
-def test_stale_or_missing_marker_forces_reextraction(sandbox):
-    install(sandbox)
-    ex = Extractor()
-    runner.prepare("app", extract=ex, say=lambda *_: None)
-    store.root_marker("app").write_text("0" * 64 + "\n")
-    runner.prepare("app", extract=ex, say=lambda *_: None)
-    store.root_marker("app").unlink()
-    runner.prepare("app", extract=ex, say=lambda *_: None)
-    assert ex.calls == 3
-
-
-def test_modified_tree_is_extracted_again(sandbox):
-    install(sandbox)
-    ex, said = Extractor(), []
-    runner.prepare("app", extract=ex, say=said.append)
-    (store.root_path("app") / "usr" / "evil").write_text("x")
-    runner.prepare("app", extract=ex, say=said.append)
-    assert ex.calls == 2 and not (store.root_path("app") / "usr" / "evil").exists()
-    assert any("modified" in m for m in said)
-
-
-def test_tree_digest_sees_content_mode_and_links(tmp_path):
-    (tmp_path / "f").write_text("a")
-    (tmp_path / "l").symlink_to("f")
-    base = appimage.tree_digest(tmp_path)
-    assert appimage.tree_digest(tmp_path) == base
-    (tmp_path / "f").write_text("b")
-    changed = appimage.tree_digest(tmp_path)
-    assert changed != base
-    os.chmod(tmp_path / "f", 0o755)
-    assert appimage.tree_digest(tmp_path) != changed
-    mode = appimage.tree_digest(tmp_path)
-    (tmp_path / "l").unlink()
-    (tmp_path / "l").symlink_to("/etc/passwd")
-    assert appimage.tree_digest(tmp_path) != mode
-
-
-def test_extraction_error_becomes_run_error(sandbox):
-    install(sandbox)
-
-    def bad(image, dest, fallback=False):
-        raise appimage.ExtractError("boom")
-
-    with pytest.raises(RunError, match="cannot extract app: boom"):
-        runner.prepare("app", extract=bad, say=lambda *_: None)
-
-
-def test_passwd_and_private_home_created(sandbox):
-    install(sandbox)
-    _, _, home, etc = runner.prepare("app", extract=Extractor(), say=lambda *_: None)
-    assert f"app:x:{os.getuid()}:" in (etc / "passwd").read_text()
-    assert home.stat().st_mode & 0o777 == 0o700
-
-
-def test_launch_merges_temporary_directories_without_touching_the_manifest(sandbox, runtime, monkeypatch):
-    install(sandbox)
-    fake_home = sandbox / "fakehome"
-    granted = fake_home / "granted"
-    granted.mkdir(parents=True)
-    monkeypatch.setattr(Path, "home", lambda: fake_home)
-    captured = []
-    env = {"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "wayland-test"}
-    said = []
-    code = runner.launch("app", ["--x"], host_env=env, extract=Extractor(), say=said.append,
-                         runner=lambda argv: captured.append(argv) or 0, extra_dirs=("~/granted:rw",),
-                         restricted=NO_RESTRICTION)
-    assert code == 0
-    assert any("wp_security_context_v1" in m for m in said)
-    argv = captured[0]
-    assert (str(granted), "/home/app/granted") in pairs(argv, "--bind")
-    assert argv[-2:] == ["/app/AppRun", "--x"]
-    assert any("Temporary access" in line for line in said)
-    assert manifest.load(store.manifest_path("app")).permissions.dirs == ()
-
-
-# -- real bwrap (guest only) ---------------------------------------------------------------
-
-
-
-
-
-def facts(sandbox, runtime, **perms):
-    proc = run_in_jail(sandbox, runtime, **perms)
-    assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout)
-
-
-@integration
-def test_private_home_and_filesystem(sandbox, runtime):
-    secret = Path.home() / "appjail-secret-test"
-    secret.write_text("x")
-    docs = Path.home() / "Documents"
-    docs_existed = docs.exists()
-    docs.mkdir(exist_ok=True)
-    try:
-        r = facts(sandbox, runtime)
-    finally:
-        secret.unlink()
-        if not docs_existed:
-            docs.rmdir()
-    assert r["slash_home"] == ["app"] and r["app_home"] == [] and not r["docs"]
-    assert r["tmp"] == [] and not r["x11"]
-    assert (r["w_home"], r["w_root"], r["w_app"], r["w_usr"]) == (True, False, False, False)
-    assert r["host"] == "appjail"
-
-
-@integration
-def test_no_capabilities_new_pid_namespace_and_env_whitelist(sandbox, runtime, monkeypatch):
-    monkeypatch.setenv("SECRET_TOKEN", "x")
-    r = facts(sandbox, runtime)
-    assert r["caps"] == "0000000000000000" and r["pid"] < 10
-    assert "SECRET_TOKEN" not in r["env"] and "SECRET" not in r["env"]
-    assert not {"DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"} & set(r["env"])
-
-
-@integration
-def test_wayland_reachable_and_nothing_else_in_runtime_dir(sandbox, runtime):
-    r = facts(sandbox, runtime, audio=False)
-    assert r["wayland"] is True
-    assert r["rt"] == ["wayland-0"]
-
-
-@integration
-def test_audio_sockets_visible_only_when_granted(sandbox, runtime):
-    on, off = facts(sandbox, runtime, audio=True), facts(sandbox, runtime, audio=False)
-    assert (on["pipewire"], on["pulse"]) == (False, True)
-    assert (off["pipewire"], off["pulse"]) == (False, False)
-
-
-@integration
-def test_no_network_unless_granted(sandbox, runtime):
-    assert facts(sandbox, runtime)["ifaces"] == ["lo"]
-    assert len(facts(sandbox, runtime, network=True)["ifaces"]) > 1
-
-
-@integration
-@pytest.mark.skipif(not os.access("/dev/dri/renderD128", os.R_OK | os.W_OK),
-                    reason="no usable DRM render node (run provision.sh; the user must be in the render group)")
-def test_gpu_nodes_only_when_granted(sandbox, runtime):
-    script = FACTS.replace('print(json.dumps({', 'print(json.dumps({"dri": ls("/dev/dri"), "render_open": can_open("/dev/dri/renderD128"), ')
-    script = script.replace('def connects', 'def can_open(p):\n    try:\n        os.close(os.open(p, os.O_RDWR)); return True\n    except OSError:\n        return False\n\ndef connects')
-    on = json.loads(run_in_jail(sandbox, runtime, script=script, gpu=True).stdout)
-    off = json.loads(run_in_jail(sandbox, runtime, script=script, gpu=False).stdout)
-    assert "renderD128" in on["dri"] and on["render_open"] is True
-    assert off["dri"] is None and off["render_open"] is False
-
-
-@integration
-def test_granted_directories_modes(sandbox, runtime):
-    fake_home = sandbox / "fakehome"
-    (fake_home / "ro").mkdir(parents=True)
-    (fake_home / "rw").mkdir()
-    script = FACTS.replace('print(json.dumps({', 'print(json.dumps({"w_ro": writable("/home/app/ro/x"), "w_rw": writable("/home/app/rw/x"), ')
-    proc = run_in_jail(sandbox, runtime, script=script, host_home=fake_home, dirs=("~/ro", "~/rw:rw"))
-    assert proc.returncode == 0, proc.stderr
-    r = json.loads(proc.stdout)
-    assert (r["w_ro"], r["w_rw"]) == (False, True)
-
-
-@integration
-def test_arguments_are_passed_through(sandbox, runtime):
-    proc = run_in_jail(sandbox, runtime, extra=("--flag", "a b"))
-    assert json.loads(proc.stdout)["args"] == ["--flag", "a b"]
-
-
-@integration
-def test_app_cannot_see_appjail_data_through_home(sandbox, runtime):
-    install(sandbox)
-    r = facts(sandbox, runtime)
-    assert r["app_home"] == []
-
-
-@integration
-@pytest.mark.skipif(not shutil.which("weston") or not shutil.which("weston-simple-shm"), reason="weston not installed")
-def test_real_wayland_client_runs_against_headless_weston(sandbox):
-    rt = Path(f"/run/user/{os.getuid()}")
-    if not rt.is_dir():
-        pytest.skip("no /run/user/<uid> in this session")
-    log = open(sandbox / "weston.log", "w")
-    weston = subprocess.Popen(["weston", "--backend=headless", "--renderer=pixman", "--socket=appjail-test"],
-                              env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(rt)}, stdout=log, stderr=log)
-    try:
-        if not wait_for(lambda: (rt / "appjail-test").exists(), 5.0):
-            pytest.skip("weston headless did not start: " + (sandbox / "weston.log").read_text()[-300:])
-        kw = build(sandbox, rt, audio=False)
-        kw["host_env"] = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": "appjail-test"}
-        (kw["root"] / "AppRun").write_text("#!/bin/sh\nexec /usr/bin/timeout 3 /usr/bin/weston-simple-shm\n")
-        (kw["root"] / "AppRun").chmod(0o755)
-        proc = jail.supervise([jail.find_bwrap(), *runtimejail.runtime_args(**kw)], timeout=30)
-        assert proc.returncode == 124, proc.stderr  # killed by timeout while running = it connected
-    finally:
-        weston.terminate()
-        weston.wait(timeout=10)
-        log.close()
-
-
-@pytest.mark.parametrize("sub,mode", [(".ssh", ""), (".local/bin", ":rw"), (".config", "")])
-def test_sensitive_dirs_refused_after_symlink_resolution(sandbox, runtime, sub, mode):
-    """A link in a harmless location pointing at a sensitive one must not get past the policy."""
-    fake_home = sandbox / "fakehome"
-    target = fake_home / sub
-    target.mkdir(parents=True)
-    (fake_home / "innocent").symlink_to(target)
-    with pytest.raises(RunError, match="refused"):
-        runtimejail.dir_binds([f"~/innocent{mode}"], fake_home)
-
-
-def test_restricted_wayland_socket_replaces_the_host_one(sandbox, runtime):
-    restricted = sandbox / "restricted.sock"
-    s = socket.socket(socket.AF_UNIX)
-    s.bind(str(restricted))
-    try:
-        kw = build(sandbox, runtime)
-        args = runtimejail.runtime_args(**kw, wayland_socket=str(restricted))
-        rt = f"/run/user/{os.getuid()}"
-        assert (str(restricted), f"{rt}/wayland-0") in pairs(args, "--ro-bind")
-        assert str(Path(runtime) / kw["host_env"]["WAYLAND_DISPLAY"]) not in [a for a in args if isinstance(a, str)]
-    finally:
-        s.close()
-
-
-@integration
-@pytest.mark.skipif(not all(shutil.which(c) for c in ("weston", "Xwayland", "xdpyinfo")),
-                    reason="weston, xwayland and x11-utils are installed in the test guest")
-@pytest.mark.parametrize("network_host", [False, True])
-def test_x11_client_runs_through_a_private_xwayland(sandbox, network_host):
-    """With network_host the jail shares the host's abstract socket namespace, so it runs in its Landlock domain as
-    `run` starts it: the private Xwayland's own socket, made inside the domain, must still be reachable."""
-    rt = Path(f"/run/user/{os.getuid()}")
-    if not rt.is_dir():
-        pytest.skip("no /run/user/<uid> in this session")
-    if network_host and not landlock.available():
-        pytest.skip("needs Landlock ABI 6")
-    log = open(sandbox / "weston.log", "w")
-    weston = subprocess.Popen(["weston", "--backend=headless", "--renderer=pixman", "--socket=appjail-xtest"],
-                              env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(rt)}, stdout=log, stderr=log)
-    try:
-        if not wait_for(lambda: (rt / "appjail-xtest").exists(), 5.0):
-            pytest.skip("weston headless did not start: " + (sandbox / "weston.log").read_text()[-300:])
-        net = {"network": True, "network_host": True} if network_host else {}
-        kw = build(sandbox, rt, audio=False, display="xwayland", **net)
-        kw["host_env"] = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": "appjail-xtest"}
-        (kw["root"] / "AppRun").write_text(
-            "#!/bin/sh\n/usr/bin/xdpyinfo > /app/out.txt 2>&1; echo \"display=$DISPLAY wl=$WAYLAND_DISPLAY\" >> /app/out.txt\n"
-            .replace("/app/out.txt", "/home/app/out.txt"))
-        (kw["root"] / "AppRun").chmod(0o755)
-        argv = [jail.find_bwrap(), *runtimejail.runtime_args(**kw)]
-        proc = jail.supervise(landlock.wrap(argv) if network_host else argv, timeout=30)
-        assert (kw["home"] / "out.txt").exists(), f"the app never ran: {proc.stderr}"
-        text = (kw["home"] / "out.txt").read_text()
-        assert proc.returncode == 0 and "name of display" in text, text + proc.stderr
-        assert "wl=\n" in text + "\n" and "display=:" in text
-    finally:
-        weston.terminate()
-        weston.wait(timeout=10)
-        log.close()
-
-
-@integration
-@pytest.mark.skipif(not all(shutil.which(c) for c in ("weston", "Xwayland", "openbox", "xprop")),
-                    reason="weston, xwayland, openbox and x11-utils are installed in the test guest")
-def test_rootful_xwayland_runs_a_window_manager(sandbox, monkeypatch):
-    # With -decorate, openbox never gets going under headless weston or sway (cause not found; without it, it does).
-    # The rest of the script is under test; the real option needs a manual check on a desktop compositor.
-    monkeypatch.setattr(runtimejail, "XWAYLAND_SCRIPT", runtimejail.XWAYLAND_SCRIPT.replace(" -decorate", ""))
-    rt = Path(f"/run/user/{os.getuid()}")
-    if not rt.is_dir():
-        pytest.skip("no /run/user/<uid> in this session")
-    log = open(sandbox / "weston.log", "w")
-    weston = subprocess.Popen(["weston", "--backend=headless", "--renderer=pixman", "--socket=appjail-rtest"],
-                              env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(rt)}, stdout=log, stderr=log)
-    try:
-        if not wait_for(lambda: (rt / "appjail-rtest").exists(), 5.0):
-            pytest.skip("weston headless did not start: " + (sandbox / "weston.log").read_text()[-300:])
-        kw = build(sandbox, rt, audio=False, display="xwayland-rootful", display_size="800x600")
-        kw["host_env"] = {"XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": "appjail-rtest"}
-        (kw["root"] / "AppRun").write_text(
-            "#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do\n"
-            "  /usr/bin/xprop -root _NET_SUPPORTING_WM_CHECK > /home/app/out.txt 2>&1 && grep -q 'window id' /home/app/out.txt && break\n"
-            "  sleep 0.5\ndone\n/usr/bin/xdpyinfo | grep dimensions >> /home/app/out.txt\n")
-        (kw["root"] / "AppRun").chmod(0o755)
-        proc = jail.supervise([jail.find_bwrap(), *runtimejail.runtime_args(**kw)], timeout=30)
-        text = (kw["home"] / "out.txt").read_text() if (kw["home"] / "out.txt").exists() else ""
-        assert proc.returncode == 0 and "window id" in text, text + proc.stderr
-        assert "800x600" in text
-    finally:
-        weston.terminate()
-        weston.wait(timeout=10)
-        log.close()
-
-
 # -- single files (run --file) -------------------------------------------------------------
 
-def test_file_binds_read_only_by_default_and_rw_on_request(sandbox):
+def test_file_grants_read_only_by_default_and_rw_on_request(sandbox):
     home = sandbox / "fakehome"
     (home / "docs").mkdir(parents=True)
     ro, rw, outside = home / "docs" / "a.txt", home / "docs" / "b.txt", sandbox / "c.txt"
     for f in (ro, rw, outside):
         f.write_text("x")
-    args, dests = runtimejail.file_binds([str(ro), f"{rw}:rw", str(outside)], home)
-    assert pairs(args, "--ro-bind") == [(str(ro), f"{runtimejail.APP_HOME}/docs/a.txt"), (str(outside), str(outside))]
-    assert pairs(args, "--bind") == [(str(rw), f"{runtimejail.APP_HOME}/docs/b.txt")]
-    assert dests == [f"{runtimejail.APP_HOME}/docs/a.txt", f"{runtimejail.APP_HOME}/docs/b.txt", str(outside)]
+    with runtimejail.Grants((), [str(ro), f"{rw}:rw", str(outside)], home) as opened:
+        dests = [f"{runtimejail.APP_HOME}/docs/a.txt", f"{runtimejail.APP_HOME}/docs/b.txt", str(outside)]
+        assert opened.file_dests == dests
+        assert [(g.real, g.rw) for g in opened.items] == [(str(ro), False), (str(rw), True), (str(outside), False)]
+        a, b, c = opened.fds
+        assert pairs(opened.args(), "--ro-bind-fd") == [(str(a), dests[0]), (str(c), dests[2])]
+        assert pairs(opened.args(), "--bind-fd") == [(str(b), dests[1])]
 
 
-def test_file_binds_refuse_directories_missing_and_special_files(sandbox):
+def test_file_grants_refuse_directories_missing_and_special_files(sandbox):
     (sandbox / "d").mkdir()
     for bad, msg in [(sandbox / "d", "not a regular file"), (sandbox / "nope", "does not exist"), (Path("/dev/null"), "not a regular file")]:
         with pytest.raises(RunError, match=msg):
-            runtimejail.file_binds([str(bad)], sandbox)
+            runtimejail.Grants((), [str(bad)], sandbox)
 
 
 @pytest.mark.parametrize("rel,mode", [(".ssh/id_ed25519", ""), (".gnupg/pubring.kbx", ""), ("vault.kdbx", ""), (".bashrc", ":rw")])
-def test_file_binds_apply_the_sensitive_path_policy(sandbox, rel, mode):
+def test_file_grants_apply_the_sensitive_path_policy(sandbox, rel, mode):
     home = sandbox / "fakehome"
     f = home / rel
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -684,15 +348,15 @@ def test_file_binds_apply_the_sensitive_path_policy(sandbox, rel, mode):
     link.symlink_to(f)
     for path in (f, link):  # a link must not dodge the policy
         with pytest.raises(RunError, match="refused"):
-            runtimejail.file_binds([f"{path}{mode}"], home)
+            runtimejail.Grants((), [f"{path}{mode}"], home)
 
 
-def test_file_binds_refuse_appjails_own_data(sandbox):
+def test_file_grants_refuse_appjails_own_data(sandbox):
     f = store.data_dir() / "x"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text("x")
     with pytest.raises(RunError, match="own data"):
-        runtimejail.file_binds([str(f)], sandbox)
+        runtimejail.Grants((), [str(f)], sandbox)
 
 
 def test_launch_binds_files_and_passes_their_jail_paths_to_the_app(sandbox, runtime):
@@ -704,7 +368,7 @@ def test_launch_binds_files_and_passes_their_jail_paths_to_the_app(sandbox, runt
                   extract=Extractor(), say=said.append, runner=lambda argv: captured.append(argv) or 0,
                   extra_files=(str(f),), restricted=NO_RESTRICTION)
     argv = captured[0]
-    assert (str(f), str(f)) in pairs(argv, "--ro-bind")
+    assert str(f) in [dest for _, dest in pairs(argv, "--ro-bind-fd")]
     assert argv[-3:] == ["/app/AppRun", "--x", str(f)]
     assert any("Temporary file access" in line for line in said)
 
@@ -723,7 +387,9 @@ def test_only_the_granted_file_is_visible_in_the_jail(sandbox, runtime):
     kw["command"] = ["/app/AppRun", str(d / "in.txt")]
     fd = seccomp.open_fd(kw["perms"].userns)
     try:
-        proc = jail.supervise([jail.find_bwrap(), *runtimejail.runtime_args(**kw, seccomp_fd=fd, files=[str(d / "in.txt")])], timeout=60, pass_fds=(fd,))
+        with runtimejail.Grants((), [str(d / "in.txt")], Path.home()) as opened:
+            args = runtimejail.runtime_args(**kw, seccomp_fd=fd, binds=opened.args())
+            proc = jail.supervise([jail.find_bwrap(), *args], timeout=60, pass_fds=(fd, *opened.fds))
     finally:
         os.close(fd)
     assert proc.returncode == 0, proc.stderr
@@ -745,7 +411,7 @@ print(reach("127.0.0.1", port), reach(own, port), os.getuid() == int(sys.argv[3]
 
 
 @integration
-@pytest.mark.skipif(not jail.find_pasta(), reason="pasta not installed (package passt)")
+@needs_pasta
 @pytest.mark.parametrize("host_net, expected", [(False, ["False", "False", "True"]), (True, ["True", "True", "True"])])
 def test_networked_app_cannot_reach_host_services_unless_network_host(sandbox, runtime, host_net, expected):
     srv = socket.socket()
@@ -884,7 +550,7 @@ def _launch_pasta_probe(sandbox, runtime, monkeypatch, capfd, args=(), **perms):
 
 
 @integration
-@pytest.mark.skipif(not jail.find_pasta(), reason="pasta not installed (package passt)")
+@needs_pasta
 @pytest.mark.parametrize("userns", [False, True])
 def test_network_with_userns_under_pasta(sandbox, runtime, monkeypatch, capfd, userns):
     """Connectivity works in both cases; nested user namespaces are denied (EPERM=1) unless `userns` is granted."""
@@ -893,7 +559,7 @@ def test_network_with_userns_under_pasta(sandbox, runtime, monkeypatch, capfd, u
 
 
 @integration
-@pytest.mark.skipif(not jail.find_pasta(), reason="pasta not installed (package passt)")
+@needs_pasta
 def test_linger_under_pasta_waits_for_the_detached_child(sandbox, runtime, monkeypatch):
     kw = build(sandbox, runtime, network=True, linger=True)
     (kw["root"] / "AppRun").write_text(DETACHING_APP)
@@ -908,7 +574,7 @@ def test_linger_under_pasta_waits_for_the_detached_child(sandbox, runtime, monke
 
 
 @integration
-@pytest.mark.skipif(not jail.find_pasta(), reason="pasta not installed (package passt)")
+@needs_pasta
 def test_ipv6_under_pasta_matches_the_hosts_reachability(sandbox, runtime, monkeypatch, capfd):
     try:
         ai = socket.getaddrinfo("api.github.com", 443, socket.AF_INET6, socket.SOCK_STREAM)
@@ -948,7 +614,7 @@ else:
 
 
 @integration
-@pytest.mark.skipif(not jail.find_pasta(), reason="pasta not installed (package passt)")
+@needs_pasta
 @pytest.mark.skipif(not os.environ.get("APPJAIL_FAKE_V6"), reason="runs inside the namespace made by the test below")
 def test_ipv6_forwarding_inside_the_fake_namespace(sandbox, runtime, monkeypatch, capfd):
     srv = socket.socket(socket.AF_INET6)
@@ -972,7 +638,7 @@ def test_ipv6_forwarding_inside_the_fake_namespace(sandbox, runtime, monkeypatch
 
 
 @integration
-@pytest.mark.skipif(not jail.find_pasta(), reason="pasta not installed (package passt)")
+@needs_pasta
 @pytest.mark.skipif(bool(os.environ.get("APPJAIL_FAKE_V6")), reason="already inside the fake namespace")
 @pytest.mark.skipif(not shutil.which("unshare") or not shutil.which("ip"), reason="needs unshare and ip (iproute2)")
 def test_ipv6_is_brought_up_and_forwarded_by_pasta_in_a_fake_network(tmp_path):
@@ -1027,3 +693,42 @@ def test_terminating_the_launcher_stops_the_whole_jail(tmp_path, mode, sig):
     finally:
         proc.kill()
         subprocess.run(["pkill", "-f", f"sleep {marker}$"], capture_output=True)
+
+
+def test_display_none_has_no_wayland_socket_and_no_toolkit_hints(sandbox, runtime):
+    args = runtimejail.runtime_args(**build(sandbox, runtime, display="none"), wayland_socket=None)
+    env = {k: v for k, v in pairs(args, "--setenv")}
+    assert not any("/wayland-0" in a for a in args)
+    assert not any(k in env for k in ("WAYLAND_DISPLAY", "DISPLAY", "GDK_BACKEND", "QT_QPA_PLATFORM", "SDL_VIDEODRIVER",
+                                      "MOZ_ENABLE_WAYLAND", "ELECTRON_OZONE_PLATFORM_HINT"))
+    assert env["HOME"] == "/home/app" and args[args.index("--") + 1:] == ["/app/AppRun"]
+
+
+def test_display_none_does_not_ask_the_compositor_for_a_socket(sandbox, runtime):
+    install(sandbox, display="none")
+    asked = []
+
+    def restricted(env, app_id=None):
+        asked.append(app_id)
+        return NO_RESTRICTION(env, app_id)
+
+    says = []
+    runner.launch("app", [], host_env={"XDG_RUNTIME_DIR": str(runtime)}, extract=Extractor(), say=says.append,
+                  runner=lambda argv: 0, restricted=restricted)
+    assert asked == [] and not any("Wayland" in s for s in says)
+
+
+@integration
+def test_display_none_jail_really_has_no_wayland_socket(sandbox, runtime):
+    """The host socket exists in the runtime directory; a headless app must not find it, or any display variable."""
+    kw = build(sandbox, runtime, display="none")
+    (kw["root"] / "AppRun").write_text('#!/bin/sh\nls "$XDG_RUNTIME_DIR" > /home/app/ls.txt\nenv > /home/app/env.txt\n')
+    (kw["root"] / "AppRun").chmod(0o755)
+    fd = seccomp.open_fd(kw["perms"].userns)
+    try:
+        proc = jail.supervise([jail.find_bwrap(), *runtimejail.runtime_args(**kw, seccomp_fd=fd)], timeout=60, pass_fds=(fd,))
+    finally:
+        os.close(fd)
+    assert proc.returncode == 0, proc.stderr
+    assert "wayland" not in (kw["home"] / "ls.txt").read_text()
+    assert "WAYLAND_DISPLAY" not in (kw["home"] / "env.txt").read_text()

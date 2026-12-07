@@ -355,9 +355,37 @@ def test_channel_defaults_to_stable_and_round_trips():
         manifest.validate(make(channel="nightly"))
 
 
+def test_a_manifest_must_be_named_after_its_app(tmp_path):
+    good, other = tmp_path / "gh.toml", tmp_path / "other.toml"
+    good.write_text(GOOD)
+    other.write_text(GOOD)
+    assert manifest.load(good).name == "gh"
+    with pytest.raises(ManifestError, match="in a file named other.toml"):
+        manifest.load(other)
+
+
+@pytest.mark.parametrize("build", [make_url, make_file])
+def test_a_url_or_file_app_has_no_channel_to_choose(build):
+    assert build().channel == "stable"
+    with pytest.raises(ManifestError, match="channel applies to a github source only"):
+        manifest.validate(build(channel="pinned"))
+
+
 def test_url_source_needs_a_fingerprint():
     with pytest.raises(ManifestError, match="needs a fingerprint"):
         manifest.validate(make_url(fingerprint=None))
     text = manifest.dumps(make_url()).replace(manifest._fingerprint_line(FP) + "\n", "")
     with pytest.raises(ManifestError, match="needs a fingerprint"):
         manifest.loads(text)
+
+
+@pytest.mark.parametrize("entry", ["~/./.ssh", "~//.ssh", "/srv/./data", "/srv//data:rw"])
+def test_dirs_entries_must_be_normalised(entry):
+    with pytest.raises(manifest.ManifestError, match="not normalised"):
+        grants.check_dir(entry)
+
+
+@pytest.mark.parametrize("spec", ["/mnt/a:b", "/mnt/a:rw:ro", "/mnt/a:b:rw", "~/x:y"])
+def test_normalize_dir_refuses_a_colon_in_the_path(spec):
+    with pytest.raises(ManifestError, match="':'"):
+        grants.normalize_dir(spec, "/home/u", "/home/u/work")

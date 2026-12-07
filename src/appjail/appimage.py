@@ -7,10 +7,9 @@ import hashlib
 import os
 import shutil
 import stat
-import struct
 from pathlib import Path
 
-from . import jail
+from . import fetcher, jail, tools
 from .textsafe import clean
 
 ELF_MAGIC = b"\x7fELF"
@@ -38,14 +37,6 @@ class ExtractError(Exception):
 
 # What a caller of extract() or locate_fs() has to handle (jail failures are JailError and are separate).
 EXTRACT_ERRORS = (UnsupportedImage, ExtractError, UnsafeTree)
-
-
-def sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def tree_digest(root):
@@ -96,13 +87,10 @@ def locate_fs(path):
     """(kind, offset) of the embedded filesystem: "squashfs" or "dwarfs", right after the ELF runtime."""
     size = os.path.getsize(path)
     with open(path, "rb") as f:
-        head = f.read(64)
-        if len(head) < 64 or head[:4] != ELF_MAGIC or head[4] != 2 or head[5] != 1:
+        offset = fetcher.elf_offset(f.read(fetcher.HEAD))
+        if offset is None:
             raise UnsupportedImage("only 64-bit little-endian ELF runtimes are supported")
-        shoff, = struct.unpack_from("<Q", head, 0x28)
-        shentsize, shnum = struct.unpack_from("<HH", head, 0x3A)
-        offset = shoff + shentsize * shnum
-        if not 64 <= offset < size:
+        if not fetcher.HEAD <= offset < size:
             raise UnsupportedImage("cannot locate the embedded filesystem")
         f.seek(offset)
         magic = f.read(8)
@@ -118,17 +106,25 @@ def check_tree(root):
 
     Only regular files, directories and symlinks are allowed. Set-id and sticky bits are
     cleared and directories are made owner-accessible so the tree can always be removed.
-    Sizes are apparent sizes, so sparse files cannot hide a huge tree. Returns (entries, bytes).
+    Sizes are apparent sizes, so sparse files cannot hide a huge tree. The root itself must be a real directory: the
+    image's own runtime can name the output, and a symlink there would send every chmod below to its target.
+    Returns (entries, bytes).
     """
     root = Path(root)
     count = total = 0
+    root_mode = os.lstat(root).st_mode
+    if not stat.S_ISDIR(root_mode):
+        raise UnsafeTree("the extracted tree root is not a directory")
+    os.chmod(root, (root_mode & 0o777) | 0o700)
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        os.chmod(dirpath, (os.lstat(dirpath).st_mode & 0o777) | 0o700)
         for name in dirnames + filenames:
             p = os.path.join(dirpath, name)
             st = os.lstat(p)
             count += 1
-            if stat.S_ISLNK(st.st_mode) or stat.S_ISDIR(st.st_mode):
+            if stat.S_ISDIR(st.st_mode):
+                os.chmod(p, (st.st_mode & 0o777) | 0o700)  # before os.walk descends into it
+                continue
+            if stat.S_ISLNK(st.st_mode):
                 continue
             if not stat.S_ISREG(st.st_mode):
                 raise UnsafeTree(f"special file in image: {clean(os.path.relpath(p, root), 200)}")
@@ -162,7 +158,7 @@ def resolve_entry(root, rel="AppRun", executable=True):
         candidate = os.path.join(root, *resolved, part)
         try:
             st = os.lstat(candidate)
-        except FileNotFoundError:
+        except OSError:
             raise UnsafeTree(f"{rel} not found in the image") from None
         if stat.S_ISLNK(st.st_mode):
             hops += 1
@@ -193,13 +189,10 @@ def remove_tree(path):
     shutil.rmtree(path, ignore_errors=True)
 
 
-def extract_dwarfs(appimage, dest, offset):
-    """DwarFS image: extract with the pinned, hash-checked dwarfs-universal tool, inside the jail."""
-    from . import tools
-    try:
-        tool = tools.require("dwarfs")
-    except tools.ToolError as e:
-        raise ExtractError(str(e)) from e
+def _extract_to(dest, build):
+    """Extract into a private work directory next to `dest` (which must not exist), validate, then move into place.
+
+    build(work) returns the jail arguments and the path of the extracted tree inside work. On failure nothing stays."""
     dest = Path(dest)
     if dest.exists():
         raise ExtractError(f"{dest} already exists")
@@ -207,19 +200,34 @@ def extract_dwarfs(appimage, dest, offset):
     remove_tree(work)
     work.mkdir(mode=0o700)
     try:
-        (work / "root").mkdir()
-        cmd = ["/dwarfs-tool", "--tool=dwarfsextract", "-i", "/app.AppImage", "-O", str(offset),
-               "-o", "/out/root", "--skip-devices", "--skip-specials"]
-        proc = _run_extraction(jail.extract_args(appimage, work, cmd, tools=((tool, "/dwarfs-tool"),)), work)
+        args, tree = build(work)
+        proc = _run_extraction(args, work)
         if proc.returncode != 0:
             raise ExtractError("extraction failed: " + clean(proc.stderr.strip() or f"exit {proc.returncode}", 400))
-        tree = work / "root"
+        if not os.path.lexists(tree):
+            raise ExtractError("extraction produced no files")
         stats = check_tree(tree)
         resolve_entry(tree, "AppRun")
         os.replace(tree, dest)
         return stats
     finally:
         remove_tree(work)
+
+
+def extract_dwarfs(appimage, dest, offset):
+    """DwarFS image: extract with the pinned, hash-checked dwarfs-universal tool, inside the jail."""
+    try:
+        tool = tools.require("dwarfs")
+    except tools.ToolError as e:
+        raise ExtractError(str(e)) from e
+
+    def build(work):
+        (work / "root").mkdir()
+        cmd = ["/dwarfs-tool", "--tool=dwarfsextract", "-i", "/app.AppImage", "-O", str(offset),
+               "-o", "/out/root", "--skip-devices", "--skip-specials"]
+        return jail.extract_args(appimage, work, cmd, tools=((tool, "/dwarfs-tool"),)), work / "root"
+
+    return _extract_to(dest, build)
 
 
 def _run_extraction(args, work):
@@ -242,37 +250,22 @@ def extract(appimage, dest, runtime_fallback=False):
     runtime_fallback the image's own --appimage-extract is run, still inside the jail.
     Returns (entries, bytes). On any failure dest is not left behind.
     """
-    appimage, dest = Path(appimage), Path(dest)
+    appimage = Path(appimage)
     kind, offset = locate_fs(appimage)
     if kind == "dwarfs":
         return extract_dwarfs(appimage, dest, offset)
     if not have_unsquashfs() and not runtime_fallback:
         raise ExtractError("unsquashfs is not installed (apt install squashfs-tools)")
-    if dest.exists():
-        raise ExtractError(f"{dest} already exists")
-    work = dest.with_name(dest.name + ".tmp")
-    remove_tree(work)
-    work.mkdir(mode=0o700)
-    try:
+
+    def build(work):
         if have_unsquashfs():
             cmd = [UNSQUASHFS, "-no-progress", "-no-xattrs", "-p", "2", "-o", str(offset),
                    "-d", "/out/root", "/app.AppImage"]
-            tree = work / "root"
-        else:
-            # The runtime must be executable inside the jail: use a private copy.
-            copy = work / "app.AppImage"
-            shutil.copyfile(appimage, copy)
-            copy.chmod(0o700)
-            cmd = ["/out/app.AppImage", "--appimage-extract"]
-            tree = work / "squashfs-root"
-        proc = _run_extraction(jail.extract_args(appimage, work, cmd), work)
-        if proc.returncode != 0:
-            raise ExtractError("extraction failed: " + clean(proc.stderr.strip() or f"exit {proc.returncode}", 400))
-        if not tree.is_dir():
-            raise ExtractError("extraction produced no files")
-        stats = check_tree(tree)
-        resolve_entry(tree, "AppRun")
-        os.replace(tree, dest)
-        return stats
-    finally:
-        remove_tree(work)
+            return jail.extract_args(appimage, work, cmd), work / "root"
+        # The runtime must be executable inside the jail: use a private copy.
+        copy = work / "app.AppImage"
+        shutil.copyfile(appimage, copy)
+        copy.chmod(0o700)
+        return jail.extract_args(appimage, work, ["/out/app.AppImage", "--appimage-extract"]), work / "squashfs-root"
+
+    return _extract_to(dest, build)

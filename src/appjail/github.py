@@ -10,6 +10,8 @@ refused when they leave that host).
 """
 
 import fnmatch
+import functools
+import http.client
 import json
 import os
 import re
@@ -71,6 +73,11 @@ class Asset:
     sha256: str  # lowercase hex from the GitHub digest, or "" when GitHub gave none
     url: str  # browser_download_url, validated to belong to the repo's releases
 
+    @property
+    def base_tier(self):
+        """Evidence tier the download alone gives: 3 with a GitHub digest, else 4."""
+        return 3 if self.sha256 else 4
+
 
 @dataclass(frozen=True)
 class Release:
@@ -100,10 +107,28 @@ def _urllib_fetch(url, headers, timeout, max_bytes):
         return resp.status, {k.lower(): v for k, v in resp.headers.items()}, body
 
 
+def _shaped(method):
+    """GitHub's JSON is data from the network: a shape we do not expect is a GitHubError, not a traceback."""
+    @functools.wraps(method)
+    def checked(*args, **kwargs):
+        try:
+            return method(*args, **kwargs)
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise GitHubError("unexpected response from GitHub") from None
+    return checked
+
+
 class Client:
     def __init__(self, token=None, fetch=_urllib_fetch):
         self._token = token if token is not None else os.environ.get("GITHUB_TOKEN", "")
         self._fetch = fetch
+
+    def _request(self, url, headers, max_bytes):
+        """One transport call: a network failure is a GitHubError like any other answer GitHub did not give."""
+        try:
+            return self._fetch(url, headers, TIMEOUT, max_bytes)
+        except (OSError, http.client.HTTPException) as e:
+            raise GitHubError(f"cannot reach GitHub: {e}") from e
 
     def _get(self, path, ok=(200,)):
         url = API + path
@@ -115,7 +140,7 @@ class Client:
         if self._token:
             headers["Authorization"] = "Bearer " + self._token
         for _ in range(MAX_REDIRECTS + 1):
-            status, hdrs, body = self._fetch(url, headers, TIMEOUT, MAX_BODY)
+            status, hdrs, body = self._request(url, headers, MAX_BODY)
             if status in (301, 302, 307, 308):
                 url = urllib.parse.urljoin(url, hdrs.get("location", ""))
                 if not url.startswith(API + "/"):
@@ -130,7 +155,7 @@ class Client:
             except ValueError as e:
                 raise GitHubError("GitHub returned invalid JSON") from e
         if status == 404:
-            raise NotFound(path)
+            raise NotFound(f"not found on GitHub: {path}")
         if status in (403, 429) and hdrs.get("x-ratelimit-remaining") == "0":
             reset = hdrs.get("x-ratelimit-reset", "")
             try:
@@ -142,6 +167,7 @@ class Client:
 
     # -- resolver ---------------------------------------------------------------
 
+    @_shaped
     def repo_info(self, source):
         _check_source(source)
         repo = self._get(f"/repos/{source}")
@@ -163,14 +189,16 @@ class Client:
             renamed=repo["full_name"].lower() != source.lower(),
         )
 
-    def head_commit(self, source, ref="HEAD"):
-        """The full commit SHA that `ref` (default: the default branch) points to in `source`."""
+    @_shaped
+    def head_commit(self, source):
+        """The full commit SHA of the default branch of `source`."""
         _check_source(source)
-        sha = self._get(f"/repos/{source}/commits/{ref}").get("sha")
+        sha = self._get(f"/repos/{source}/commits/HEAD").get("sha")
         if not isinstance(sha, str) or not COMMIT_RE.fullmatch(sha):
             raise GitHubError("GitHub returned no usable commit")
         return sha
 
+    @_shaped
     def latest_release(self, source, prereleases=False):
         _check_source(source)
         if prereleases:
@@ -182,12 +210,14 @@ class Client:
             data = self._get(f"/repos/{source}/releases/latest")
         return _release(source, data)
 
+    @_shaped
     def release_by_tag(self, source, tag):
         _check_source(source)
         if not TAG_RE.fullmatch(tag or ""):
             raise GitHubError(f"not a valid release tag: {textsafe.clean(tag, 60)!r}")
         return _release(source, self._get(f"/repos/{source}/releases/tags/{urllib.parse.quote(tag)}"))
 
+    @_shaped
     def _attestations(self, source, sha256):
         """The attestation records GitHub lists for this digest (a list; empty when there are none)."""
         _check_source(source)
@@ -197,12 +227,16 @@ class Client:
             data = self._get(f"/repos/{source}/attestations/sha256:{sha256}")
         except NotFound:
             return []
-        return data.get("attestations") or []
+        found = data.get("attestations") or []
+        if not isinstance(found, list):
+            raise GitHubError("unexpected response from GitHub")
+        return found
 
     def has_attestation(self, source, sha256):
         """True if GitHub holds at least one attestation for this digest (existence only)."""
         return bool(self._attestations(source, sha256))
 
+    @_shaped
     def attestation_bundles(self, source, sha256, limit=5):
         """Sigstore bundles (parsed JSON objects) GitHub holds for this digest, to be verified elsewhere.
 
@@ -218,7 +252,7 @@ class Client:
                 host = urllib.parse.urlsplit(url)
                 if host.scheme != "https" or not (host.hostname or "").endswith(".blob.core.windows.net"):
                     raise GitHubError("attestation bundle URL is not on the expected storage host")
-                status, _, body = self._fetch(url, {"User-Agent": "appjail"}, TIMEOUT, MAX_BUNDLE)
+                status, _, body = self._request(url, {"User-Agent": "appjail"}, MAX_BUNDLE)
                 if status != 200:
                     raise GitHubError(f"attestation bundle download failed (HTTP {status})")
                 try:
@@ -231,9 +265,6 @@ class Client:
             if isinstance(bundle, dict):
                 out.append(bundle)
         return out
-
-
-# -- parsing helpers -----------------------------------------------------------------
 
 
 def _check_source(source):
@@ -300,5 +331,5 @@ def suggest_pattern(name, tag):
 
 def age_days(timestamp, now=None):
     now = now or datetime.now(UTC)
-    then = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    then = datetime.strptime(timestamp, manifest.TIME_FMT).replace(tzinfo=UTC)
     return (now - then).days

@@ -5,7 +5,6 @@
 
 import os
 import re
-import shutil
 
 from . import appimage, attest, github, history, jail, manifest, store, tools
 from .cmd_desktop import install_entry
@@ -26,15 +25,25 @@ def default_name(repo):
     return name if manifest.NAME_RE.fullmatch(name or "!") else ""
 
 
+def new_app_name(given, derive_from):
+    """The name of an app about to be added: --name, or one made from `derive_from`. It must be free."""
+    name = given or default_name(derive_from)
+    if not manifest.NAME_RE.fullmatch(name or "!"):
+        raise Abort("cannot derive a valid app name; pass --name")
+    if store.manifest_path(name).exists() or store.app_dir(name).exists():
+        raise Abort(f"'{name}' is already added")
+    return name
+
+
 def show_review(console, info, now=None):
     """Typosquat check: who owns this repo, how old and how popular is it."""
     days = github.age_days(info.owner_created_at, now)
-    console.out(f"Repository : {info.full_name}  {info.html_url}")
+    console.kv("Repository", f"{info.full_name}  {info.html_url}")
     if info.description:
-        console.out(f"About      : {info.description}")
-    console.out(f"Owner      : {info.owner} ({info.owner_type}, id {info.owner_id}), account created "
-                f"{info.owner_created_at[:10]} ({days} days ago)")
-    console.out(f"Stars      : {info.stars}")
+        console.kv("About", info.description)
+    console.kv("Owner", f"{info.owner} ({info.owner_type}, id {info.owner_id}), account created "
+               f"{info.owner_created_at[:10]} ({days} days ago)")
+    console.kv("Stars", info.stars)
     if info.renamed:
         console.warn(f"GitHub reports this repository as {info.full_name}: it was renamed or transferred")
     if info.fork:
@@ -53,7 +62,7 @@ def download_verified(download, asset, stage):
     staged = download(asset.url, stage, "download.AppImage", asset.size)
     if staged.stat().st_size != asset.size:
         raise Abort("downloaded size differs from the size GitHub announced")
-    digest = appimage.sha256_file(staged)
+    digest = store.sha256_file(staged)
     if asset.sha256 and digest != asset.sha256:
         raise Abort(f"sha256 mismatch: downloaded {digest}, GitHub digest {asset.sha256}")
     try:
@@ -83,22 +92,28 @@ def gather_evidence(client, info, staged, digest, base_tier, console, verify=att
     return 1, None
 
 
+NEED_SQUASHFS = "install squashfs-tools (apt install squashfs-tools) and retry"
+
+
+def choose_asset(console, assets, prompt):
+    """The only asset, or the one the user picks from several."""
+    if len(assets) == 1:
+        return assets[0]
+    console.out(prompt)
+    return assets[console.choose("Asset", [f"{a.name} ({human_size(a.size)})" for a in assets])]
+
+
 def choose_release_asset(client, console, source, args):
     """The release (latest, or --tag) and the AppImage asset in it; the user chooses when several match."""
     release = (client.release_by_tag(source, args.tag) if args.tag
                else client.latest_release(source, args.prerelease))
-    console.out(f"Release    : {release.tag}, published {release.published_at}"
-                + ("  (pre-release)" if release.prerelease else ""))
-    console.out(f"             {release.html_url}")
+    console.kv("Release", f"{release.tag}, published {release.published_at}" + ("  (pre-release)" if release.prerelease else ""))
+    console.kv("", release.html_url)
     candidates = github.appimage_candidates(release)
     if not candidates:
         names = ", ".join(a.name for a in release.assets[:15]) or "no assets"
         raise Abort(f"no x86_64 AppImage asset in this release ({names})")
-    if len(candidates) == 1:
-        asset = candidates[0]
-    else:
-        console.out("Several AppImage assets match; choose one:")
-        asset = candidates[console.choose("Asset", [f"{a.name} ({human_size(a.size)})" for a in candidates])]
+    asset = choose_asset(console, candidates, "Several AppImage assets match; choose one:")
     if not 0 < asset.size <= MAX_ASSET:
         raise Abort(f"unexpected asset size ({asset.size} bytes)")
     return release, asset
@@ -116,22 +131,19 @@ def show_asset_evidence(client, console, source, asset):
                 attestation = "none found"
         except github.GitHubError:
             attestation = "lookup failed"
-    console.out(f"Asset      : {asset.name} ({human_size(asset.size)})")
-    console.out(f"GitHub sha256 digest: {asset.sha256 or 'none'}   attestation: {attestation}")
+    console.kv("Asset", f"{asset.name} ({human_size(asset.size)})")
+    console.kv("Digest", f"{asset.sha256 or 'none'} (sha256, from GitHub)")
+    console.kv("Attestation", attestation)
     if not asset.sha256:
         console.warn("GitHub gives no digest for this asset: trust on first use only (tier 4) unless an attestation verifies")
-    return 3 if asset.sha256 else 4
+    return asset.base_tier
 
 
 def cmd_add(args, client, console, download=jail.download, now=None, extract=appimage.extract,
             extract_ok=appimage.have_unsquashfs, verify=attest.verify):
-    name = args.name or default_name(args.source.partition("/")[2])
-    if not manifest.NAME_RE.fullmatch(name or "!"):
-        raise Abort("cannot derive a valid app name; pass --name")
-    if store.manifest_path(name).exists() or store.app_dir(name).exists():
-        raise Abort(f"'{name}' is already added")
+    name = new_app_name(args.name, args.source.partition("/")[2])
 
-    perms = permissions_from_args(args)  # validates --dir before any network access
+    perms = permissions_from_args(args)  # validates every option before any network access
     require_network_isolation(perms)
 
     info = client.repo_info(args.source)
@@ -151,7 +163,9 @@ def cmd_add(args, client, console, download=jail.download, now=None, extract=app
 
     stage = store.new_staging_dir()
     try:
+        console.out(f"Downloading {asset.name} ...")
         staged, digest = download_verified(download, asset, stage)
+        console.out("Verifying and extracting ...")
         tier, why = gather_evidence(client, info, staged, digest, tier, console, verify)
         if why:
             console.warn(f"attestation not counted: {why}")
@@ -163,7 +177,7 @@ def cmd_add(args, client, console, download=jail.download, now=None, extract=app
         manifest.validate(record)
         entries, size = swap_in(name, staged, stage, record, extract, fallback)
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        appimage.remove_tree(stage)
     finish_add(console, args, record, entries, size)
 
 
@@ -173,21 +187,20 @@ def ask_extractor(console, extract_ok):
         return False
     if not console.confirm("unsquashfs is not installed. Run the AppImage's own extractor "
                            "(--appimage-extract) inside a jail with no network instead?"):
-        raise Abort("install squashfs-tools (apt install squashfs-tools) and retry")
+        raise Abort(NEED_SQUASHFS)
     return True
 
 
 def finish_add(console, args, record, entries, size):
     """The report after an install, the history entry and the optional menu entry."""
     name = record.name
-    console.out(f"Extracted  : {entries} entries, {human_size(size)}")
+    console.kv("Extracted", f"{entries} entries, {human_size(size)}")
     history.record(f"add {name} {record.version} (tier {record.evidence_tier})")
     console.out(f"Added '{name}' {record.version}: sha256 {record.sha256}, evidence tier {record.evidence_tier}")
-    console.out(f"Manifest   : {store.manifest_path(name)}")
-    if getattr(args, "desktop", False):
-        args.rw = bool(getattr(args, "rw", False))
+    console.kv("Manifest", store.manifest_path(name))
+    if args.desktop:
         try:
-            install_entry(name, console, args, yes=True, ask=False)
+            install_entry(name, console, args, yes=True)
         except Abort as e:
             console.out(f"menu entry not created: {e} (`appjail desktop {name}` retries)")
 
@@ -198,10 +211,7 @@ def pick_asset(console, release, pattern):
     if not found:
         names = ", ".join(a.name for a in release.assets[:15]) or "no assets"
         raise Abort(f"no asset in {release.tag} matches '{pattern}' ({names})")
-    if len(found) == 1:
-        return found[0]
-    console.out("Several assets match the pattern; choose one:")
-    return found[console.choose("Asset", [f"{a.name} ({human_size(a.size)})" for a in found])]
+    return choose_asset(console, found, "Several assets match the pattern; choose one:")
 
 
 def swap_in(name, staged, stage, record, extract, fallback):
@@ -222,7 +232,7 @@ def swap_in(name, staged, stage, record, extract, fallback):
     placed, backups = [], []  # new things in place, and (original path, where the original went)
     try:
         if fresh:
-            app.mkdir(parents=True, mode=0o700)
+            store.make_private(app)
         else:
             if root.exists():
                 os.replace(root, old_root)

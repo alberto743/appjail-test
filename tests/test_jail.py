@@ -10,10 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from appjail import fetcher, jail
+from appjail import cli, fetcher, jail
 
-integration = pytest.mark.skipif(os.environ.get("APPJAIL_INTEGRATION") != "1",
-                                 reason="real bwrap: run in the test guest (APPJAIL_INTEGRATION=1)")
+from .helpers import Script, integration, needs_pasta, pairs
 
 
 @pytest.fixture
@@ -25,10 +24,6 @@ def stage():
 @pytest.fixture
 def args(stage):
     return jail.download_args(stage, ["/usr/bin/python3", "-I", "/fetcher.py", "u", "o", "1"])
-
-
-def pairs(argv, flag):
-    return [tuple(argv[i + 1:i + 3]) for i, x in enumerate(argv) if x == flag]
 
 
 # -- download jail arguments -------------------------------------------------------------
@@ -161,6 +156,16 @@ def test_net_wrap_without_pasta_keeps_the_command_and_warns_once(monkeypatch, ca
     assert capsys.readouterr().err.count("pasta") == 1
 
 
+def test_the_no_pasta_warning_reaches_the_console_of_each_command(monkeypatch):
+    """A window has no terminal: a warning printed to stderr would never be seen there."""
+    monkeypatch.setattr(jail, "find_pasta", lambda: None)
+    monkeypatch.setitem(cli.COMMANDS, "list", lambda *a: jail.net_wrap(["bwrap"]) and jail.net_wrap(["bwrap"]) and 0)
+    for _ in range(2):
+        console = Script()
+        assert cli.main(["list"], console=console) == 0
+        assert [line for line in console.lines if "pasta" in line] == [f"! warning: {jail.NO_PASTA}"]
+
+
 def test_run_wraps_only_jails_with_a_network(monkeypatch):
     seen = []
     monkeypatch.setattr(jail, "supervise", lambda argv, **kw: seen.append(argv))
@@ -185,7 +190,7 @@ print(reach("127.0.0.1", int(sys.argv[1])), reach(sys.argv[2], int(sys.argv[1]))
 
 
 @integration
-@pytest.mark.skipif(not jail.find_pasta(), reason="pasta not installed (package passt)")
+@needs_pasta
 def test_network_jail_cannot_reach_host_loopback_or_host_addresses(stage):
     import socket
     srv = socket.socket()
