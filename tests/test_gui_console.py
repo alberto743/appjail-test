@@ -121,3 +121,24 @@ def test_rows_marks_unreadable_manifest(h):
     p.write_text("not toml [")
     assert "unreadable" in apps.rows()[0][5]
 
+
+
+def test_rows_shows_granted_portal_interfaces(h):
+    h.add(extra=["--allow", "portals", "--portal", "Camera"])
+    (row,) = apps.rows()
+    assert "portals" in row[4] and "portal:" in row[4]
+
+
+def test_portal_grants_lists_interfaces_and_documents(h, monkeypatch):
+    from appjail import portal
+    h.add(extra=["--allow", "portals", "--portal", "Camera"])
+    monkeypatch.setattr(portal, "granted_documents", lambda app, env: {"abc": ["read", "write"]})
+    header, grants = apps.portal_grants("app", {})
+    assert header == ["Portal interfaces: Camera", "Document grants: 1"]
+    assert [d for d, _ in grants] == ["abc"] and "abc  [read, write]" in grants[0][1]
+
+
+def test_portal_grants_reports_unreachable_store(h):
+    h.add()
+    header, grants = apps.portal_grants("app", {})
+    assert "none beyond the defaults" in header[0] and "unavailable" in header[1] and grants == []
