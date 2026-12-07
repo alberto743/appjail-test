@@ -1,0 +1,184 @@
+# Performance: the evidence
+
+Working notes, not a specification. Written in December 2026 from measurements in the Debian 13 guest with
+`tests/bench/bench.py`, run by hand (pytest does not collect it). The question: which parts of appjail's own work cost
+time a user notices, and what would a filtering Wayland proxy written in Python cost
+([deferred](../decisions/deferred.md))?
+
+## Method
+
+**Machine.** The Debian 13 guest (4 vCPUs, 4 GB, Linux 6.12, Python 3.13.5) on a machine whose CPU has
+AVX2 but no SHA extensions, so SHA-256 runs in software: about 450 MB/s on one core (`hashlib` on 256 MB in memory;
+SHA-512 and BLAKE2b about 630 MB/s). A CPU with SHA extensions (Intel since Ice Lake, AMD since Zen) hashes SHA-256
+several times faster. Every figure below scales with that.
+
+**Apps.** The approved test apps already installed in the guest: Lagrange 2.0.3 (image 11 MB, extracted tree 22 MB),
+Obsidian 1.15.1 (132 MB, 340 MB) and Joplin 3.7.24 (198 MB, 622 MB).
+
+**Sections** of the script, each with median and 95th percentile over 3 to 5 repetitions:
+
+| Section | What it times |
+|---|---|
+| `prepare` | the two checks `run` makes before every launch (`runner._prepare`): the SHA-256 of the stored AppImage (`store.sha256_file`) and the digest of the extracted tree (`appimage.tree_digest`), compared with `sha256sum` and with reading the files only; warm page cache, and cold (`--cold`, the cache dropped before each repetition) |
+| `launch` | `runner.launch` up to the point where it would start the jail (its `runner` hook), each phase timed, under a headless weston |
+| `termfilter` | the pump that cleans an app's terminal output (`termfilter.Terminal._pump`) on 50 MB through a pipe, against a plain Python copy |
+| `catalog` | `catalog.parse` and `index.search` on a synthetic catalog of 8000 apps, 1.57 MB, the size of appjail-db's |
+| `metadata` | the walk that reads only the metadata of each entry (`appimage.tree_metadata_digest`; a prototype walk before it was built), against `tree_digest`, on the apps and on a synthetic tree of many small files |
+| `window` | `run` until the app's first frame: `full`, with the record of the last full check removed so that the start hashes, and `metadata`, the check by metadata (before it was built: today's checks, and `skip`, their result taken as given) |
+| `wlproxy` | a pass-through Wayland proxy in pure Python, in its own process: it frames every message (reads its header) and forwards it with its file descriptors, without filtering. Clients: a `wl_display.sync` loop, `weston-simple-egl` with and without `-b` (no vsync), `weston-simple-shm`, under headless weston with the GL renderer (llvmpipe) |
+
+```sh
+tests/vm/sync.sh
+tests/vm/ssh.sh 'cd ~/appjail && APPJAIL_BENCH=1 PYTHONPATH=src python3 tests/bench/bench.py all'
+```
+
+## Results
+
+### The checks before every run
+
+Warm page cache:
+
+| App | `store.sha256_file` (image) | `tree_digest` (tree) | `sha256sum` / `find \| xargs sha256sum` | Reading the tree only | Tree on 4 hashing threads (candidate) |
+|---|---|---|---|---|---|
+| Lagrange | 0.03 s | 0.06 s | 0.03 s / 0.06 s | 0.008 s | 0.02 s |
+| Obsidian | 0.34 s | 0.84 s | 0.31 s / 0.84 s | 0.045 s | 0.58 s |
+| Joplin | 0.46 s | 1.63 s | 0.60 s / 1.64 s | 0.08 s | 0.89 s |
+
+Cold page cache: Obsidian 0.36 s + 0.91 s and Joplin 0.52 s + 1.72 s. Reading Joplin's tree from disk alone takes
+0.28 s.
+
+- Both checks are CPU bound. They run at about 380 to 430 MB/s, the speed of SHA-256 on this CPU, and the files are
+  read twenty times faster than they are hashed.
+- Python adds nothing measurable: `hashlib` is OpenSSL's C code, and `sha256sum` takes the same time. **Native code
+  would not make this faster.**
+- The time grows with the size installed: about 2.6 ms per MB of image plus tree.
+
+### A check by metadata instead
+
+`metadata` times a candidate check that reads no file contents. It records the path, inode, size, mtime, ctime, mode
+and link count of every entry and compares them with `tree_digest`. `synthetic` is a tree of 20,000 small files
+(154 MB), like an app with a large Python or Qt tree.
+
+| Tree | Metadata walk, warm | `tree_digest`, warm | Metadata walk, cold | `tree_digest`, cold |
+|---|---|---|---|---|
+| Obsidian (99 files, 340 MB) | 1.1 ms | 832 ms | 4.7 ms | 955 ms |
+| Joplin (189 files, 622 MB) | 1.3 ms | 1547 ms | 7.5 ms | 1657 ms |
+| synthetic (20,000 files, 154 MB) | 69 ms | 867 ms | 186 ms | 1806 ms |
+
+The walk costs per entry, not per byte. It is 10 to 1000 times cheaper than hashing, and the most for large apps with
+few files.
+
+### Until the first frame
+
+`window` starts `run` as a user would and stops the clock at the app's first frame. That is the first
+`wl_surface.attach` of a buffer, seen by a tracking proxy between the app and a headless weston. The proxy follows the
+registry, the `wl_compositor` bound from it and the surfaces it creates, the same tracking a filter needs. In `skip`
+the two hashes are replaced by their recorded values, which stands for a check by metadata (about 1 ms).
+
+| Obsidian | Today | `skip` | Saved |
+|---|---|---|---|
+| warm page cache | 1.60 s | 0.52 s | 1.08 s (67 %) |
+| cold page cache | 2.09 s | 0.85 s | 1.24 s (59 %) |
+
+For Obsidian, the checks are two thirds of the time until its window is drawn. Joplin drew a first frame in only two of
+sixteen runs within 90 s, killed and restarted in a loop, and is left out. Lagrange drew no frame under headless weston.
+
+### After the check by metadata was built
+
+Measured on 4 December 2026, after [the check by metadata](../decisions/isolation/tree-check.md) was built, on another
+machine: the Debian 13 guest (4 vCPUs, Linux 6.12, Python 3.13.5) on a CPU with SHA extensions,
+so the full hashes are about four times faster than on the machine above. Same apps and versions, installed again, with
+`full_wayland` granted so that they run under headless weston's own socket; warm page cache, 5 repetitions.
+
+| Tree | `tree_metadata_digest` | `tree_digest` |
+|---|---|---|
+| Lagrange (26 files, 22 MB) | 0.20 ms | 18 ms |
+| Obsidian (99 files, 340 MB) | 0.41 ms | 192 ms |
+| Joplin (189 files, 622 MB) | 0.82 ms | 359 ms |
+| synthetic (20,000 files, 154 MB) | 53 ms | 230 ms |
+
+| Until the first frame | `full` | `metadata` | Saved |
+|---|---|---|---|
+| Obsidian | 0.678 s | 0.374 s | 0.30 s (45 %) |
+
+Joplin and Lagrange drew a first frame in one run of ten each, as before, and are left out. Until the jail would start
+(`launch`), `prepare` now takes 1.1 to 1.7 ms for the three apps, and appjail's own time before an app starts is 10 to
+17 ms. Even with SHA extensions, the full check was almost half of the time until Obsidian's window was drawn.
+
+### A launch until the jail starts
+
+| App | Until the jail would start | of which the checks | Wayland restricted socket | Registry read | seccomp filter |
+|---|---|---|---|---|---|
+| Lagrange | 119 ms | 101 ms | 0.36 ms | 0.17 ms | 0.12 ms |
+| Obsidian | 1242 ms | 1225 ms | 0.31 ms | 0.15 ms | 0.09 ms |
+| Joplin | 2203 ms | 2186 ms | 0.35 ms | 0.17 ms | 0.10 ms |
+
+The checks take 85 % (Lagrange) to 99 % (Joplin) of appjail's own time before an app starts. Everything else takes
+under 1 ms. None of the three apps had `audio` or `portals`, so the private audio graph and the D-Bus proxy were not
+started. The programs started after this point (bwrap, `pasta`, `xdg-dbus-proxy`, the audio daemons) were not timed.
+
+### Terminal output
+
+| Output | Python copy | `termfilter` |
+|---|---|---|
+| plain lines | 2776 MB/s | 13.5 MB/s |
+| dense colour sequences | 2861 MB/s | 11.2 MB/s |
+
+The cost is per line. A profile shows three regular-expression calls (`has_escape`, then the two of `clean_output`)
+and a `flush` for every line. An app writing faster than 11 MB/s to your terminal would wait on the pipe. That is far
+more than anyone reads on a terminal, but a terminal app that dumps a large log would slow down. Cleaning a whole read
+at once could be faster, but it is not the same rule: an unterminated OSC would swallow the following lines.
+
+### The catalog
+
+| 8000 apps, 1.57 MB | Median |
+|---|---|
+| `json.loads` alone | 6 ms |
+| `catalog.parse` (types, names, sources, `textsafe.clean` on every string) | 90 ms |
+| `index.search` (reads and parses every catalog, then ranks) | 95 ms |
+
+### A Wayland proxy in Python
+
+| Client | Direct | Through the proxy | Proxy CPU (one core) |
+|---|---|---|---|
+| `wl_display.sync` round trip, 5000 times | 0.02 ms | 0.04 ms | |
+| `weston-simple-egl -b` (no vsync, as fast as it can) | 6200–6800 fps | 4700–4900 fps (72–76 %) | 32–33 % at 36,000–39,000 messages/s |
+| `weston-simple-egl` (vsync) | | | 2.3–2.8 % at 330 messages/s |
+| `weston-simple-shm` (vsync) | | | 2.0–2.1 % at 280 messages/s |
+
+Three runs agree within a few percent.
+
+- A client drawing at the display's rate costs the proxy 2 to 3 % of one core and adds 0.02 ms to a round trip.
+- Unthrottled, the proxy is the bottleneck at about 37,000 messages a second. That is about a hundred times what a
+  client at 60 Hz sends, or thirty times a 1000 Hz mouse.
+- This is a pass-through. A filter also has to look up each message's object to find its interface and decode the
+  registry and a few requests. That adds work per message on top of these figures, so the figures are a lower bound.
+
+## Conclusions
+
+- **The one critical path was the checks before every run.** They took most of the time before an app starts: about
+  1.2 s for Obsidian and 2.2 s for Joplin on this CPU, growing with the app's size, and two thirds of the time until
+  Obsidian's window is drawn. They are already C. The gains were in hashing less, not in hashing faster in another
+  language, and each option is a change to a security check that needs its own decision:
+    - record each file's inode, size and change time (ctime, which a user cannot set) when the tree is extracted, and
+      compare those, hashing in full only when one differs or from time to time: **built**
+      ([decision](../decisions/isolation/tree-check.md)), a start now takes 1 to 2 ms for the checks
+      ([measured](#after-the-check-by-metadata-was-built));
+    - fs-verity, where the filesystem has it enabled;
+    - hash on several threads (`hashlib` releases the GIL): measured 1.5 to 1.9 times faster on 4 cores, with a new
+      digest format.
+- **Not critical:** the terminal filter (11 MB/s; a filter per read is possible but not the same rule), the catalog
+  (95 ms a search) and every other step of a launch (under 1 ms each).
+- **A filtering Wayland proxy in Python is affordable** for ordinary apps: a few percent of a core and a few
+  hundredths of a millisecond a round trip. It would cost about a quarter of the frame rate of a client that draws
+  unthrottled (a benchmark, a game with vsync off). This sets the performance side of the language choice
+  ([the proxy design](wayland-proxy-design.md)).
+
+## Not measured
+
+- Ubuntu 26.04 and Fedora 45, and a real disk instead of the guest's virtio disk. A CPU with SHA extensions was
+  measured only after the check by metadata was built.
+- The start of the external programs (bwrap, `pasta`, `xdg-dbus-proxy`, the private audio graph) on their own; the
+  time until the first frame includes them, for Obsidian only.
+- A real app through the proxy (only weston's demo clients), and input at a high rate.
+- `appjail-gui`, whose start was measured when its images were made ahead of time.

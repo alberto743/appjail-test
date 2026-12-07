@@ -20,8 +20,8 @@ hosts, console log), which is ignored by git and can be deleted and rebuilt. The
 `tests/vm/packages.txt`, one commented line each; change requirements there, never by hand in a guest. The Fedora guests
 install the same packages under their Fedora names, listed in `tests/vm/packages-fedora.map`.
 
-Host requirements (Debian 13): qemu with KVM, `qemu-img`, `cloud-localds`, `genisoimage`, OVMF, `curl`, and access to
-`/dev/kvm`. The tooling container below also needs rootless podman.
+Host requirements (Debian 13): `qemu-system-x86`, `qemu-utils`, `cloud-image-utils` (`cloud-localds`), `curl`, and
+access to `/dev/kvm`. The tooling container below also needs rootless podman.
 
 The images are the distributions' cloud images: Debian 13 genericcloud (about 340 MB, verified against `SHA512SUMS`),
 Ubuntu 26.04 `resolute-server-cloudimg-amd64.img` (about 860 MB, verified against `SHA256SUMS`) and Fedora 45 Cloud Base
@@ -45,12 +45,17 @@ by the monthly `check-platforms.yml` ([CI and release](ci-release.md)).
    ssh key and the cloud-init seed. `--force` rebuilds the overlay and the seed.
 2. `start.sh` boots the guest (ssh on 127.0.0.1 at its port, user `tester`); wait with
    `tests/vm/ssh.sh 'sudo cloud-init status --wait'`.
-3. `provision.sh` brings it to the expected state: packages, a regular kernel for `/dev/dri`, group memberships. It is
-   idempotent; rerun it after editing `packages.txt`.
+3. `provision.sh` brings it to the expected state: packages, the pinned ruff, a regular kernel for `/dev/dri`, group
+   memberships and, on Ubuntu, unprivileged user namespaces allowed (as on the CI runner); it reboots the guest when the
+   kernel or the groups changed. It is idempotent; rerun it after editing `packages.txt`. It ends by writing
+   `~/.appjail-provisioned` in the guest: a hash of the guest's name and of the files provisioning reads (the package
+   lists, `packages.sh`, `provision.sh`, `install-ruff.sh` and the pinned ruff).
 4. `sync.sh` copies the project to `~/appjail` in the guest; `ssh.sh CMD` runs a command there; `test.sh` syncs and runs
-   the suite; `docs.sh` builds this site; `down.sh` stops the guest.
+   the suite; `test-guests.sh` makes guests ready and runs it on them with a progress line each; `docs.sh` builds this
+   site; `down.sh` stops the guest.
 
-To resume work: `start.sh`, wait for ssh, `provision.sh` if `packages.txt` changed, then `test.sh`.
+To resume work: `test-guests.sh` does it all. By hand: `start.sh`, wait for ssh, `provision.sh` if one of the files
+it reads changed, then `test.sh`.
 
 ## The tooling container
 
@@ -81,7 +86,8 @@ tests/container/run.sh check    # ruff, reuse lint, and the tests that need no j
 - A `PreToolUse` hook on `Bash`, `.claude/hooks/host_exec_guard.py`, lets only an allowlist run on the host:
   `git` without the options and subcommands that run other programs (`-c`, `rebase --exec`, `config` writes and
   similar), the tracked and unmodified `tests/vm/*.sh` and `tests/container/run.sh` (with `GUEST=` before them),
-  read-only `gh` commands and read-only text tools. Interpreters, shells, absolute paths, wrappers, environment
+  read-only `gh` commands (plus `gh pr close N` and `gh pr reopen N`, which restart a pull request's CI) and read-only
+  text tools. Interpreters, shells, absolute paths, wrappers, environment
   assignments and writes through redirection (except to `/dev/null` and the agent's temporary directory) are denied
   with the reason. Substitutions such as `$(...)` are checked as commands of their own; the body of a heredoc is data.
 - `permissions.disableBypassPermissionsMode` removes the mode where hooks are not documented to hold, and deny rules
@@ -99,7 +105,25 @@ tests/vm/test.sh                    # the full suite on Debian 13
 GUEST=ubuntu tests/vm/test.sh       # and on Ubuntu 26.04
 GUEST=fedora tests/vm/test.sh       # and on Fedora 45
 tests/vm/test.sh -k appimage -x     # any pytest arguments
+tests/vm/test-guests.sh             # the full suite on all three, with a progress line each
+tests/vm/test-guests.sh ubuntu fedora -- -k appimage -x   # some guests, with pytest arguments after --
 ```
+
+`test-guests.sh [GUEST...] [-- PYTEST ARGS]` runs the suite on the guests named (default `debian ubuntu fedora`; any
+name `guest.sh` knows). Each guest is made ready first:
+
+- no disk yet: `create.sh`, then `start.sh` and cloud-init. When the cloud image still has to be downloaded, it asks
+  first in a terminal; without one, the guest is reported with the command to create it and skipped;
+- not running: `start.sh`, then it waits for ssh;
+- no `~/.appjail-provisioned`, or one that differs from the files provisioning reads now: `provision.sh`.
+
+It shows one line per guest: what the guest is doing while it is made ready, then a bar with the tests done over the
+tests collected, redrawn every second in a terminal and printed once a minute otherwise. At the end come the summary of
+each guest and the failures of any that failed or was skipped (exit status 1). The guests run in parallel when the
+host's available memory covers every guest's (`mem_mib` in `guest.sh`, less what a running guest already holds) plus
+2 GiB, and one after the other otherwise, where a guest started for the run is stopped after it, so that only one
+uses its memory at a time; `PARALLEL=1` or `PARALLEL=0` forces the choice. pytest gets `-q` first, whose output the
+progress is read from. The full output of each guest, preparation included, is in `vm/GUEST/run/test.log`.
 
 The full suite must pass on Debian 13 before a commit, and on every supported system before a push: a pass on one is not
 a pass for the push. A documentation-only commit is the exception: one that changes only `docs/`, Markdown files outside
@@ -107,8 +131,8 @@ a pass for the push. A documentation-only commit is the exception: one that chan
 checked with `tests/container/run.sh build` and `tests/container/run.sh check` in [the tooling
 container](#the-tooling-container), or without it with `tests/vm/docs.sh` and `tests/vm/test.sh tests/test_docs.py
 tests/test_reuse.py` on one guest. A push whose batch includes any other commit still needs every guest, and CI runs the
-full suite on every push. Tests that start real jails run only with `APPJAIL_INTEGRATION=1`, which `test.sh` sets.
-Opt-in suites download from the network and are run by hand, one group at a time:
+full suite on every push to `main`. Tests that start real jails run only with `APPJAIL_INTEGRATION=1`, which `test.sh`
+sets. Opt-in suites download from the network and are run by hand, one group at a time:
 
 | Suite | Environment | File |
 |---|---|---|
@@ -154,11 +178,11 @@ tests/vm/sync.sh && tests/vm/ssh.sh 'cd ~/appjail && python3 tests/drawn_images.
 tests/vm/fetch.sh drawn
 ```
 
-800x600 is the smallest screen the window is laid out for (`test_gui_smoke.py` checks it, 1024x768 and 1366x768,
-where no page may scroll, and that the window is shown once at its starting size, also on a 3840x1080 screen that
-stands for two monitors); a larger size shows the layout with room to spare. `--readme OUTDIR` instead of the size
-takes the four images of the README and the guide; when the window's look changes, take them again and replace those
-in `docs/assets/screenshots/`.
+800x600 is the smallest screen the window is laid out for (`test_gui_smoke.py` checks it and 1024x768, where the Add
+form and the detail pane may scroll, 1366x768 and 1920x1080, where no page may scroll, and that the window is shown once
+at its starting size, also on a 3840x1080 screen that stands for two monitors); a larger size shows the layout with
+room to spare. `--readme OUTDIR` instead of the size takes the four images of the README and the guide; when the
+window's look changes, take them again and replace those in `docs/assets/screenshots/`.
 
 ## What the tests cover
 
@@ -179,7 +203,9 @@ in `docs/assets/screenshots/`.
   does check them. `tests/pulseserver/` measures whether the program behind the host's Pulse socket can be told
   ([the PulseAudio decision](../decisions/desktop/pulseaudio.md)). `tests/hostview/` is the same for the
   [host-view evidence](host-view-evidence.md): real apps traced
-  in appjail's jail with four variants of the system view.
+  in appjail's jail with four variants of the system view. `tests/bench/bench.py` (`APPJAIL_BENCH=1`) times the checks
+  before every run, a launch, the terminal filter, the catalog and a pass-through Wayland proxy, for the
+  [performance evidence](performance-evidence.md).
 - What is not verified yet is listed in [Deferred and planned work](../decisions/deferred.md#not-yet-verified).
 
 ## Test conventions

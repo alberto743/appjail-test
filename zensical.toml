@@ -91,6 +91,7 @@ nav = [
       "decisions/isolation/index.md",
       "decisions/isolation/bubblewrap.md",
       "decisions/isolation/extraction.md",
+      "decisions/isolation/tree-check.md",
       "decisions/isolation/default-grants.md",
       "decisions/isolation/refused-paths.md",
       "decisions/isolation/grants-by-descriptor.md",
@@ -169,6 +170,9 @@ nav = [
     "develop/url-handler-evidence.md",
     "develop/a11y-evidence.md",
     "develop/host-view-evidence.md",
+    "develop/performance-evidence.md",
+    "develop/wayland-proxy-design.md",
+    "develop/tree-check-design.md",
     "develop/writing-docs.md",
   ] },
 ]
