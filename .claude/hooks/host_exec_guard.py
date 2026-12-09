@@ -9,10 +9,11 @@ Three outcomes:
   programs), the repository's tracked and unmodified tests/vm/*.sh and tests/container/run.sh, read-only gh commands,
   read-only text utilities, `timeout`/`time` around any of these, grouping (subshells, braces, case), waiting
   (`sleep`), and file housekeeping (`mkdir`, `rm`, `cp`, `mv`, `touch`, `tee`, `tar c/t`) whose every target is in the
-  agent's temporary directory;
+  agent's temporary directory, or in a data directory the developer lists in `.claude/hook-policy.json`; and the
+  `gh pr` commands that change a repository the same file lists (`-R OWNER/NAME`, only literal arguments);
 * ask (a prompt to the developer, with the reason): what is plausible but not provable here: a repository script that
   is untracked or differs from HEAD, a write whose target is inside the repository or not known to the hook (a
-  redirection, `cp`, `tar x`), an `awk` program that could run or write something;
+  redirection, `cp`, `tar x`), removing from a data directory, an `awk` program that could run or write something;
 * deny (whatever the permission mode): interpreters, shells, absolute paths, wrappers that run other programs, an
   environment set before a command, writes outside the repository and the temporary directory, writes to `.claude/`,
   `.git/`, `.githooks/` and the repository scripts.
@@ -77,6 +78,13 @@ GH_READ = {
     "release": {"list", "view"}, "repo": {"view"}, "workflow": {"list", "view"}, "auth": {"status"},
 }
 GH_PR_RESTART = {"close", "reopen"}
+# what changes a repository the policy lists, with every argument literal (no body read from a file: it could be a secret)
+GH_LISTED_WRITES = {"pr": {"create", "merge", "close", "reopen", "comment", "edit", "ready"}}
+GH_FILE_OPTIONS = ("-F", "--body-file", "--template", "-T", "--web", "-w", "--editor", "-e")
+POLICY_FILE = ".claude/hook-policy.json"
+REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+LOOP_ITEM = re.compile(r"[A-Za-z0-9._+-]+")  # one path component: no slash, no glob, no space
+MAX_ALTERNATIVES = 256
 # gh commands that print a token or run another program (alias, extension): denied; `auth status` is read-only
 GH_DENY = {"auth", "extension", "alias", "config", "secret", "ssh-key", "gpg-key", "codespace"}
 GH_API_WRITE = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
@@ -106,12 +114,53 @@ class Denied(Exception):
     pass
 
 
+class Policy:
+    """What the developer allows beyond the built-in rules (`.claude/hook-policy.json`, a protected file):
+    `gh_repos`, repositories whose pull requests the agent may change, and `data_dirs`, directories of the repository
+    where a shell command may write (git shows the change). Empty by default."""
+
+    def __init__(self, gh_repos=(), data_dirs=()):
+        self.gh_repos = frozenset(r.lower() for r in gh_repos)
+        self.data_dirs = tuple(data_dirs)
+
+
+def _data_dir(entry):
+    """The normalised directory of a policy entry, or None for one that could reach what the hook protects."""
+    if not isinstance(entry, str) or not entry or entry.startswith("/") or any(c in entry for c in "*?[{}$~\\\x00"):
+        return None
+    rel = os.path.normpath(entry)
+    if rel == "." or rel.startswith("..") or rel.split("/")[0] in PROTECTED_DIRS or SCRIPTS.fullmatch(rel):
+        return None
+    for root in PROTECTED_ROOTS:  # neither a protected root, nor inside one, nor a directory that holds one
+        if rel == root or rel.startswith(root + "/") or root.startswith(rel + "/"):
+            return None
+    return rel
+
+
+def load_policy(project):
+    """The policy file of the project; a missing, unreadable or malformed file, and any entry the hook does not
+    accept, give nothing (the rules then stay as strict as without a policy)."""
+    try:
+        data = json.loads((Path(project) / POLICY_FILE).read_text())
+    except (OSError, ValueError):
+        return Policy()
+    if not isinstance(data, dict):
+        return Policy()
+    repos = data.get("gh_repos") if isinstance(data.get("gh_repos"), list) else []
+    dirs = data.get("data_dirs") if isinstance(data.get("data_dirs"), list) else []
+    return Policy([r for r in repos if isinstance(r, str) and REPO_NAME.fullmatch(r)],
+                  list(dict.fromkeys(d for d in map(_data_dir, dirs) if d)))
+
+
 class Context:
     """What the check knows while it reads a command: where relative paths point, which variables hold a literal."""
 
-    def __init__(self, project, tracked, taint=()):
+    def __init__(self, project, tracked, taint=(), policy=None):
         self.project = project
         self.tracked = tracked
+        self.policy = policy or Policy()
+        self.alts = {}  # a `for` variable over literal names: every value it takes (vars holds the first)
+        self.loops = []  # (variable, depth before the loop) of the open `for` loops that bound one
         self.scratch = f"/tmp/claude-{os.getuid()}/"
         self.scratches = {self.scratch, os.path.realpath(self.scratch.rstrip("/")) + "/"}
         self.projects = {project, os.path.realpath(project)}
@@ -134,8 +183,9 @@ class Context:
 
     def fork(self):
         """A substitution or a heredoc body: a command of its own, whose changes do not leak out."""
-        sub = Context(self.project, self.tracked, self.taint)
+        sub = Context(self.project, self.tracked, self.taint, self.policy)
         sub.asks, sub.new_taint, sub.vars, sub.cwd = self.asks, self.new_taint, dict(self.vars), self.cwd
+        sub.alts = dict(self.alts)
         return sub
 
     def set_var(self, name, value, certain):
@@ -413,9 +463,35 @@ def _expand(word, ctx):
     return out.replace(LITERAL, "$")
 
 
+KIND_ORDER = ("protected", "outside", "repo", "shared", "data", "scratch")  # the first that applies wins
+
+
 def _classify(word, ctx, recursive=False):
-    """Where a path points: scratch (the agent's temporary directory), repo, protected (a part of the repository the
-    developer edits), outside, or unknown."""
+    """Where a path points: scratch (the agent's temporary directory), data (a data directory of the policy), repo,
+    protected (a part of the repository the developer edits), outside, or unknown. A `for` variable over literal
+    names stands for each of its values: the worst place any of them leads to is the answer."""
+    names = [n for n in dict.fromkeys(m.group(1) or m.group(2) for m in VARIABLE.finditer(_raw(word)))
+             if n in ctx.alts and ctx.vars.get(n) is not None]
+    if not names:
+        return _classify_one(word, ctx, recursive)
+    combos = [()]
+    for n in names:
+        combos = [c + (v,) for c in combos for v in ctx.alts[n]]
+        if len(combos) > MAX_ALTERNATIVES:
+            return "unknown"
+    kinds, saved = set(), {n: ctx.vars[n] for n in names}
+    try:
+        for combo in combos:
+            ctx.vars.update(zip(names, combo))
+            kinds.add(_classify_one(word, ctx, recursive))
+    finally:
+        ctx.vars.update(saved)
+    if "unknown" in kinds:
+        return "unknown"
+    return next(k for k in KIND_ORDER if k in kinds)
+
+
+def _classify_one(word, ctx, recursive=False):
     path = _expand(word, ctx)
     if path is None:
         return "unknown"
@@ -430,7 +506,7 @@ def _classify(word, ctx, recursive=False):
     real = os.path.realpath(path)  # an existing link on the way may lead somewhere else
     if real != path:
         kinds.add(_kind(real, ctx, recursive))
-    for kind in ("protected", "outside", "repo", "shared", "scratch"):
+    for kind in KIND_ORDER:
         if kind in kinds:
             return kind
     return "outside"
@@ -452,6 +528,8 @@ def _kind(path, ctx, recursive):
                 return "protected"  # a pattern that can match a protected path
             if recursive and (rel == "." or any(p == rel or p.startswith(rel + "/") for p in PROTECTED_ROOTS)):
                 return "protected"  # a directory that holds protected paths
+            if any(rel == d or rel.startswith(d + "/") for d in ctx.policy.data_dirs):
+                return "data"
             return "repo"
     return "outside"
 
@@ -468,11 +546,37 @@ def _glob_reaches(rel, recursive):
     return False
 
 
-def _writes(targets, ctx, verb, removing=False, recursive=False):
-    """Check where `verb` puts or removes files: the scratch directory passes, the repository asks, the rest denies.
-    A recursive operation on a directory also reaches what is inside it."""
+def _hint(word, ctx):
+    """Why the hook cannot place a path, and what to write instead."""
+    raw = _raw(word)
+    if SUBST in raw or "`" in raw:
+        return "it holds a command substitution: write the path out"
+    if raw.startswith("~"):
+        return "`~` is not expanded here: write the absolute path"
+    names = [m.group(1) or m.group(2) for m in VARIABLE.finditer(raw)]
+    unset = [n for n in names if n != "CLAUDE_PROJECT_DIR" and (n in ctx.taint or ctx.vars.get(n) is None)]
+    if unset:
+        return (f"${unset[0]} is not a known literal here; variables do not carry over between commands, so assign it "
+                "in this same command with a plain NAME=/absolute/path, or write the path out")
+    if not raw.startswith("/") and ctx.cwd is None:
+        return ("the working directory is not known here: a cd followed by `;` or `||`, or ending an && chain, may have "
+                "failed; join the commands with && or use an absolute path")
+    return ""
+
+
+def _writes(targets, ctx, verb, removing=False, recursive=False, data=True):
+    """Check where `verb` puts or removes files: the scratch directory passes, a data directory of the policy passes
+    (except for removing, and where `data` is False), the repository asks, the rest denies. A recursive operation on a
+    directory also reaches what is inside it."""
     for word in targets:
         kind = _classify(word, ctx, recursive)
+        if kind == "data":
+            if removing:
+                ctx.ask(f"{verb} {word!r}: removing from a data directory can lose what git does not hold yet")
+                continue
+            if data:
+                continue
+            kind = "repo"
         if kind == "shared" and removing:
             ctx.ask(f"{verb} {word!r}: a directory the sessions of this user share")
         if kind == "protected":
@@ -481,9 +585,11 @@ def _writes(targets, ctx, verb, removing=False, recursive=False):
         if kind == "outside":
             raise Denied(f"{verb} {word!r}: outside the repository and the scratchpad")
         if kind == "repo":
-            ctx.ask(f"{verb} {word!r} in the repository (a file the Write tool cannot make, such as a binary?)")
+            ctx.ask(f"{verb} {word!r} in the repository (a file the Write tool cannot make, such as a binary? a "
+                    "directory listed under data_dirs in .claude/hook-policy.json passes)")
         elif kind == "unknown":
-            ctx.ask(f"{verb} {word!r}: the hook cannot tell where that path points")
+            hint = _hint(word, ctx)
+            ctx.ask(f"{verb} {word!r}: the hook cannot tell where that path points" + (f" ({hint})" if hint else ""))
 
 
 def _write_target(target, ctx):
@@ -523,12 +629,22 @@ def _check_words(words, ctx, env=(), wrapped=False):
         return
     if words[0] in CLOSERS:
         ctx.depth = max(0, ctx.depth - 1)
+        while ctx.loops and ctx.depth <= ctx.loops[-1][1]:  # the loop is over: its variable is no longer known
+            ctx.vars[ctx.loops.pop()[0]] = None
         return
     if words[0] == "for":  # for NAME in WORDS: no command of its own
+        before = ctx.depth
         ctx.depth += 1
         if len(words) > 1:
             ctx.var_chain = False
-            _assign(words[1], "", ctx, False)
+            items = _loop_items(words, ctx)
+            if items:  # a name over literal names: known, to each of them (an assignment in the body taints it)
+                if SENSITIVE.fullmatch(words[1]):
+                    raise Denied(f"assigning {words[1]} changes how other programs run")
+                ctx.vars[words[1]], ctx.alts[words[1]] = items[0], items
+                ctx.loops.append((words[1], before))
+            else:
+                _assign(words[1], "", ctx, False)
         return
     env = list(env)
     while not wrapped and words and ASSIGNMENT.match(words[0]):
@@ -587,6 +703,18 @@ def _check_words(words, ctx, env=(), wrapped=False):
         raise Denied("sort with an output file or a compressor")
     if name == "tree" and any(a == "-o" or a.startswith("-o") for a in args):
         raise Denied("tree with an output file")
+
+
+def _loop_items(words, ctx):
+    """The values of `for NAME in ITEMS`, when each is one literal path component (no slash, glob or `..`) and the
+    name is not one the hook was unsure about; else None."""
+    name, items = words[1], words[3:]
+    if len(words) < 4 or words[2] != "in" or name in ctx.taint or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        return None
+    values = [_expand(item, ctx) for item in items]
+    if len(values) > MAX_ALTERNATIVES or not all(v and LOOP_ITEM.fullmatch(v) and v.strip(".") for v in values):
+        return None
+    return values
 
 
 def _timeout(args, ctx, env):
@@ -697,14 +825,14 @@ def _tar(args, ctx):
         raise Denied("tar with an option that runs a program")
     if "x" in letters or long_ops & {"--extract", "--get"}:
         into = next((args[n + 1] for n, a in enumerate(args[:-1]) if a == "-C"), ".")
-        _writes([into], ctx, "extracting into")
+        _writes([into], ctx, "extracting into", data=False)
         ctx.ask(f"tar extracts an archive into {into!r}: its members are what the guest sent")
     elif set(letters) & set("cruA") or long_ops & {"--create", "--append", "--update", "--delete", "--concatenate",
                                                       "--catenate"}:  # the archive is written
         if archive in (None, ""):
             ctx.ask("tar writes an archive to its default device")
         elif archive != "-":
-            _writes([archive], ctx, "writing the archive")
+            _writes([archive], ctx, "writing the archive", data=False)
 
 
 def _files(name, args, ctx):
@@ -784,7 +912,35 @@ def _gh(args, ctx):
     if args and args[0] == "api" and not any(
             a in GH_API_WRITE or a.startswith(tuple(w + "=" for w in GH_API_WRITE if w.startswith("--"))) for a in args):
         return
-    ctx.ask("gh " + " ".join(args[:2]) + ": it changes something on GitHub, which is public and hard to undo")
+    if _gh_listed(args, ctx):
+        return
+    ctx.ask("gh " + " ".join(args[:2]) + ": it changes something on GitHub, which is public and hard to undo"
+            + ("; `pr` commands with -R OWNER/NAME and literal arguments pass for a repository listed under gh_repos "
+               "in .claude/hook-policy.json" if args[:1] == ["pr"] else ""))
+
+
+def _gh_listed(args, ctx):
+    """A `gh pr` command that changes a repository of the policy: named once with -R/--repo, every argument literal
+    (a substitution or an unknown variable could hold anything), no option that reads the text from a file."""
+    if len(args) < 2 or args[1] not in GH_LISTED_WRITES.get(args[0], ()):
+        return False
+    values = [_expand(a, ctx) for a in args]
+    if any(v is None for v in values):
+        return False
+    for v in values:
+        long_file = v.startswith("--") and v.split("=", 1)[0] in GH_FILE_OPTIONS
+        bundled = v.startswith("-") and not v.startswith("--") and len(v) > 2 and not v.startswith("-R")
+        if long_file or v in GH_FILE_OPTIONS or bundled:  # a text read from a file, or a bundle the hook does not read
+            return False
+    repos = []
+    for i, v in enumerate(values):
+        if v in ("-R", "--repo") and i + 1 < len(values):
+            repos.append(values[i + 1])
+        elif v.startswith("--repo="):
+            repos.append(v[len("--repo="):])
+        elif v.startswith("-R") and len(v) > 2 and not v.startswith("--"):
+            repos.append(v[2:])
+    return len(repos) == 1 and repos[0].lower() in ctx.policy.gh_repos
 
 
 def _sed(args, ctx):
@@ -847,11 +1003,11 @@ def _sed(args, ctx):
         _writes([f + s for f in files for s in suffixes if s], ctx, "sed -i backs up to")
 
 
-def check(command, project, tracked):
+def check(command, project, tracked, policy=None):
     """None when `command` may run on the host; else ("ask", reason) or ("deny", reason)."""
     taint = set()
     for _ in range(4):  # a name set where the hook was unsure is unknown from the start of the next pass
-        ctx = Context(project, tracked, taint)
+        ctx = Context(project, tracked, taint, policy)
         try:
             _check(command, ctx)
         except Denied as e:
@@ -918,7 +1074,8 @@ def main():
         return 0
     project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or os.getcwd()
     project = str(Path(project).resolve())
-    verdict = check(str(event.get("tool_input", {}).get("command", "")), project, tracked_unmodified(project))
+    verdict = check(str(event.get("tool_input", {}).get("command", "")), project, tracked_unmodified(project),
+                    load_policy(project))
     if verdict:
         decision, reason = verdict
         json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,

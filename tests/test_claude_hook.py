@@ -31,6 +31,13 @@ def verdict(command):
     return guard.check(command, PROJECT, lambda path: path in CLEAN)
 
 
+POLICY = guard.Policy(gh_repos=["owner/scratch"], data_dirs=["analysis", "docs/data"])
+
+
+def verdict_with_policy(command):
+    return guard.check(command, PROJECT, lambda path: path in CLEAN, POLICY)
+
+
 ALLOWED = [
     "git status",
     "git log --oneline -5 -- src/appjail/gui/app.py",
@@ -428,3 +435,147 @@ def test_settings_run_the_hook_and_block_reads_and_edits():
     assert perms["blockReadsOutsideWorkingDirectories"] is True
     assert perms["disableBypassPermissionsMode"] == "disable"
     assert {"Edit(./.claude/**)", "Edit(./.git/**)", "Edit(./.githooks/**)"} <= set(perms["deny"])
+
+
+# What a policy (.claude/hook-policy.json) lets through: pull requests of a listed repository and writes into a data
+# directory. Without the policy every one of these asks.
+POLICY_ALLOWED = [
+    "gh pr create -R owner/scratch --base main --head release/v1 --title v1 --body notes",
+    "gh pr merge 5 --merge --repo owner/scratch",
+    "gh pr merge 5 --merge --repo=owner/scratch --delete-branch",
+    "gh pr comment 5 -R Owner/Scratch --body '@bot review'",
+    "gh pr close 5 -Rowner/scratch",
+    "ls > analysis/out.txt",
+    f"cp {SP}/new.json analysis/curation.json",
+    "cp x docs/data/y.json",
+    "sed -i 's/a/b/' analysis/triage.jq",
+    "echo x | tee analysis/a.json",
+]
+# a `for` variable over literal names is known to each of them, with or without a policy
+LOOP_ALLOWED = [
+    f"for t in v0.1.0 v0.1.1; do echo x > {SP}/$t.json; done",
+    f"R={SP}/raw; for t in v1 v2; do echo x > $R/$t.json; done",
+    f"for t in a b; do for u in c d; do echo x > {SP}/$t-$u.json; done; done",
+]
+POLICY_LOOP_ALLOWED = ["for t in a b; do echo x > analysis/$t.json; done"]
+POLICY_ASKED = [
+    "gh pr merge 5 --merge --repo owner/other",
+    "gh pr merge 5 --merge",
+    "gh pr create -R owner/scratch --body-file notes.md",
+    "gh pr create -R owner/scratch --body-file=notes.md",
+    "gh pr create -R owner/scratch -Fnotes.md",
+    'gh pr comment 5 -R owner/scratch --body "$(cat x)"',
+    "gh pr comment 5 -R owner/scratch --body $X",
+    "gh pr merge 5 -R owner/scratch -R owner/other",
+    "gh pr merge 5 -R owner/scratch/extra",
+    "gh release create v1 -R owner/scratch",
+    "gh api -X POST repos/owner/scratch/issues",
+    "rm analysis/old.json",
+    "mv analysis/a.json analysis/b.json",
+    "tar xf x.tar -C analysis",
+    "echo x > docs/y.md",
+    "cp x analysis/../docs/y.md",
+    "for t in $(ls); do echo x > analysis/$t.json; done",
+    "for t in .. a; do echo x > analysis/$t/y; done",
+    "for t in a/b c; do echo x > analysis/$t; done",
+    "for t in a b; do t=../docs; echo x > analysis/$t/y; done",
+    "for t in a b; do echo x; done; echo x > analysis/$t/y",
+    "for t in a b; do read t; echo x > analysis/$t/y; done",
+    "for t in a b; do echo x > docs/$t; done",
+    "echo x > analysis/$UNSET/y",
+]
+POLICY_DENIED = [
+    "echo x > .claude/hook-policy.json",
+    "cp x analysis/../.claude/settings.json",
+    "for t in a b; do echo x > .claude/$t; done",
+    "for PATH in a b; do ls; done",
+    "for t in a b; do echo x > /etc/$t; done",
+]
+
+
+@pytest.fixture
+def tmp_path():
+    """A directory of its own: pytest's tmp_path checks the owner with the uid that `_uid` replaces."""
+    path = Path(tempfile.mkdtemp())
+    yield path
+    shutil.rmtree(path)
+
+
+@pytest.mark.parametrize("command", POLICY_ALLOWED + POLICY_LOOP_ALLOWED)
+def test_a_policy_lets_listed_repositories_and_data_directories_through(command):
+    assert verdict_with_policy(command) is None, command
+
+
+@pytest.mark.parametrize("command", POLICY_ALLOWED + POLICY_LOOP_ALLOWED)
+def test_without_a_policy_the_same_commands_ask(command):
+    result = verdict(command)
+    assert result and result[0] == "ask", (command, result)
+
+
+@pytest.mark.parametrize("command", LOOP_ALLOWED)
+def test_a_loop_variable_over_literal_names_is_known(command):
+    assert verdict(command) is None, command
+    assert verdict_with_policy(command) is None, command
+
+
+@pytest.mark.parametrize("command", POLICY_ASKED)
+def test_a_policy_does_not_let_through_what_it_does_not_name(command):
+    result = verdict_with_policy(command)
+    assert result and result[0] == "ask", (command, result)
+
+
+@pytest.mark.parametrize("command", POLICY_DENIED)
+def test_a_policy_never_reaches_what_the_hook_protects(command):
+    result = verdict_with_policy(command)
+    assert result and result[0] == "deny", (command, result)
+
+
+def test_the_policy_file_keeps_only_entries_the_hook_accepts(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    entries = {
+        "gh_repos": ["a/b", "A/B", "bad", "x/y/z", "c/d e", 7],
+        "data_dirs": ["analysis", "./analysis/", ".claude", ".githooks/x", ".", "..", "../x", "/abs", "tests", "tests/vm",
+                      "tests/vm/x", "tests/container/y", "docs/data", "a*", "~/x", "{a,b}", 5, ""],
+    }
+    (tmp_path / ".claude" / "hook-policy.json").write_text(json.dumps(entries))
+    policy = guard.load_policy(str(tmp_path))
+    assert policy.gh_repos == {"a/b"}
+    assert policy.data_dirs == ("analysis", "docs/data")
+
+
+@pytest.mark.parametrize("text", [None, "not json", "[]", '{"gh_repos": "a/b", "data_dirs": {"x": 1}}'])
+def test_a_missing_or_broken_policy_gives_nothing(tmp_path, text):
+    if text is not None:
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "hook-policy.json").write_text(text)
+    policy = guard.load_policy(str(tmp_path))
+    assert not policy.gh_repos and not policy.data_dirs
+
+
+def test_the_committed_policy_is_read_by_the_hook():
+    policy = guard.load_policy(str(ROOT))
+    assert policy.gh_repos == {"alberto743/appjail-test"}
+    assert policy.data_dirs == ("coderabbit-review",)
+
+
+def test_the_hook_reads_the_policy_of_the_project(tmp_path, monkeypatch, capsys):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "hook-policy.json").write_text('{"data_dirs": ["analysis"]}')
+    monkeypatch.setattr(guard, "tracked_unmodified", lambda project: lambda path: True)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    for command, decision in (("echo x > analysis/out", None), ("echo x > docs/out", "ask")):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})))
+        assert guard.main() == 0
+        out = capsys.readouterr().out
+        assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == decision, command
+
+
+@pytest.mark.parametrize(("command", "hint"), [
+    ("echo x > $S/out.json", "$S is not a known literal here"),
+    ("cd docs || true; echo x > out.json", "the working directory is not known"),
+    ('echo x > "$(pwd)/o"', "command substitution"),
+    ("echo x > ~/o", "`~` is not expanded"),
+])
+def test_an_ask_for_an_unknown_path_says_what_to_change(command, hint):
+    result = verdict(command)
+    assert result and result[0] == "ask" and hint in result[1], (command, result)
