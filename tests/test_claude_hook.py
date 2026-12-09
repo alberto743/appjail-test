@@ -31,6 +31,13 @@ def verdict(command):
     return guard.check(command, PROJECT, lambda path: path in CLEAN)
 
 
+POLICY = guard.Policy(gh_repos=["owner/scratch"], data_dirs=["analysis", "docs/data"])
+
+
+def verdict_with_policy(command):
+    return guard.check(command, PROJECT, lambda path: path in CLEAN, POLICY)
+
+
 ALLOWED = [
     "git status",
     "git log --oneline -5 -- src/appjail/gui/app.py",
@@ -428,3 +435,226 @@ def test_settings_run_the_hook_and_block_reads_and_edits():
     assert perms["blockReadsOutsideWorkingDirectories"] is True
     assert perms["disableBypassPermissionsMode"] == "disable"
     assert {"Edit(./.claude/**)", "Edit(./.git/**)", "Edit(./.githooks/**)"} <= set(perms["deny"])
+
+
+# What a policy (.claude/hook-policy.json) lets through: pull requests of a listed repository and writes into a data
+# directory. Without the policy every one of these asks.
+POLICY_ALLOWED = [
+    "gh pr create -R owner/scratch --base main --head release/v1 --title v1 --body notes",
+    "gh pr merge 5 --merge --repo owner/scratch",
+    "gh pr merge 5 --merge --repo=owner/scratch --delete-branch",
+    "gh pr comment 5 -R Owner/Scratch --body '@bot review'",
+    "gh pr close 5 -Rowner/scratch",
+    "ls > analysis/out.txt",
+    f"cp {SP}/new.json analysis/curation.json",
+    "cp x docs/data/y.json",
+    "sed -i 's/a/b/' analysis/triage.jq",
+    "echo x | tee analysis/a.json",
+]
+# a `for` variable over literal names is known to each of them, with or without a policy
+LOOP_ALLOWED = [
+    f"for t in v0.1.0 v0.1.1; do echo x > {SP}/$t.json; done",
+    f"R={SP}/raw; for t in v1 v2; do echo x > $R/$t.json; done",
+    f"for t in a b; do for u in c d; do echo x > {SP}/$t-$u.json; done; done",
+]
+POLICY_LOOP_ALLOWED = [
+    "for t in a b; do echo x > analysis/$t.json; done",
+    "for t in a; do for u in $t; do echo x > analysis/$u.json; done; done",  # a loop of one value is a plain variable
+    "for r in scratch; do gh pr merge 5 -R owner/$r; done",
+    "for t in a; do :; done; t=b; echo x > analysis/$t.json",
+    "for t in a b; do (for t in c; do :; done); echo x > analysis/$t; done",  # a subshell does not end the outer alias
+]
+POLICY_ASKED = [
+    "gh pr merge 5 --merge --repo owner/other",
+    "gh pr merge 5 --merge",
+    "gh pr create -R owner/scratch --body-file notes.md",
+    "gh pr create -R owner/scratch --body-file=notes.md",
+    "gh pr create -R owner/scratch -Fnotes.md",
+    'gh pr comment 5 -R owner/scratch --body "$(cat x)"',
+    "gh pr comment 5 -R owner/scratch --body $X",
+    "gh pr merge 5 -R owner/scratch -R owner/other",
+    "gh pr merge 5 -R owner/scratch/extra",
+    "gh release create v1 -R owner/scratch",
+    "gh api -X POST repos/owner/scratch/issues",
+    "rm analysis/old.json",
+    "mv analysis/a.json analysis/b.json",
+    "tar xf x.tar -C analysis",
+    "echo x > docs/y.md",
+    "cp x analysis/../docs/y.md",
+    "for t in $(ls); do echo x > analysis/$t.json; done",
+    "for t in .. a; do echo x > analysis/$t/y; done",
+    "for t in a/b c; do echo x > analysis/$t; done",
+    "for t in a b; do t=../docs; echo x > analysis/$t/y; done",
+    "for t in a b; do echo x; done; echo x > analysis/$t/y",
+    "for t in a b; do read t; echo x > analysis/$t/y; done",
+    "for t in a b; do echo x > docs/$t; done",
+    "echo x > analysis/$UNSET/y",
+    # a loop variable of several values is read in full by the path check only: anything else cannot place it
+    "for r in scratch other; do gh pr merge 5 -R owner/$r; done",
+    "for r in scratch other; do gh pr merge 5 -R $r; done",
+    "for t in a b; do for u in $t; do echo x > analysis/$u/y; done; done",
+    "for t in analysis .claude; do for u in $t; do echo x > $u/settings.json; done; done",
+    "for t in a b; do cp $t analysis/; done",
+    "for t in a b; do X=$t; echo x > analysis/$X; done",
+    "for t in a b; do (t=c); echo x > analysis/$t; done",
+]
+POLICY_DENIED = [
+    "echo x > .claude/hook-policy.json",
+    "cp x analysis/../.claude/settings.json",
+    "for t in a b; do echo x > .claude/$t; done",
+    "for PATH in a b; do ls; done",
+    "for t in a b; do echo x > /etc/$t; done",
+    # the alias of a loop variable ends with the loop, with an assignment and with a subshell
+    "for t in analysis; do :; done; t=.claude; echo x > $t/settings.json",
+    "for t in analysis x; do :; done; t=.claude; echo x > $t/settings.json",
+    "t=.claude; (for t in analysis x; do :; done); echo x > $t/settings.json",
+    "t=.claude; (for t in analysis x; do :; done; echo x > $t/y); echo x > $t/settings.json",
+    "for t in analysis .claude; do echo x > $t/settings.json; done",
+]
+
+
+@pytest.fixture
+def tmp_path():
+    """A directory of its own: pytest's tmp_path checks the owner with the uid that `_uid` replaces."""
+    path = Path(tempfile.mkdtemp())
+    yield path
+    shutil.rmtree(path)
+
+
+@pytest.mark.parametrize("command", POLICY_ALLOWED + POLICY_LOOP_ALLOWED)
+def test_a_policy_lets_listed_repositories_and_data_directories_through(command):
+    assert verdict_with_policy(command) is None, command
+
+
+@pytest.mark.parametrize("command", POLICY_ALLOWED + POLICY_LOOP_ALLOWED)
+def test_without_a_policy_the_same_commands_ask(command):
+    result = verdict(command)
+    assert result and result[0] == "ask", (command, result)
+
+
+@pytest.mark.parametrize("command", LOOP_ALLOWED)
+def test_a_loop_variable_over_literal_names_is_known(command):
+    assert verdict(command) is None, command
+    assert verdict_with_policy(command) is None, command
+
+
+@pytest.mark.parametrize("command", POLICY_ASKED)
+def test_a_policy_does_not_let_through_what_it_does_not_name(command):
+    result = verdict_with_policy(command)
+    assert result and result[0] == "ask", (command, result)
+
+
+@pytest.mark.parametrize("command", POLICY_DENIED)
+def test_a_policy_never_reaches_what_the_hook_protects(command):
+    result = verdict_with_policy(command)
+    assert result and result[0] == "deny", (command, result)
+
+
+def test_the_policy_file_keeps_only_entries_the_hook_accepts(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    entries = {
+        "gh_repos": ["a/b", "A/B", "bad", "x/y/z", "c/d e", 7],
+        "data_dirs": ["analysis", "./analysis/", ".claude", ".githooks/x", ".", "..", "../x", "/abs", "tests", "tests/vm",
+                      "tests/vm/x", "tests/container/y", "docs/data", "a*", "~/x", "{a,b}", 5, ""],
+    }
+    (tmp_path / ".claude" / "hook-policy.json").write_text(json.dumps(entries))
+    policy = guard.load_policy(str(tmp_path))
+    assert policy.gh_repos == {"a/b"}
+    assert policy.data_dirs == ("analysis", "docs/data")
+
+
+@pytest.mark.parametrize("text", [None, "not json", "[]", '{"gh_repos": "a/b", "data_dirs": {"x": 1}}'])
+def test_a_missing_or_broken_policy_gives_nothing(tmp_path, text):
+    if text is not None:
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "hook-policy.json").write_text(text)
+    policy = guard.load_policy(str(tmp_path))
+    assert not policy.gh_repos and not policy.data_dirs
+
+
+def test_the_committed_policy_is_read_by_the_hook():
+    policy = guard.load_policy(str(ROOT))
+    assert policy.gh_repos == {"alberto743/appjail-test"}
+    assert policy.data_dirs == ("coderabbit-review",)
+
+
+def test_the_hook_reads_the_policy_of_the_project(tmp_path, monkeypatch, capsys):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "hook-policy.json").write_text('{"data_dirs": ["analysis"]}')
+    monkeypatch.setattr(guard, "tracked_unmodified", lambda project: lambda path: True)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    for command, decision in (("echo x > analysis/out", None), ("echo x > docs/out", "ask")):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})))
+        assert guard.main() == 0
+        out = capsys.readouterr().out
+        assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == decision, command
+
+
+@pytest.mark.parametrize(("command", "hint"), [
+    ("echo x > $S/out.json", "$S is not a known literal here"),
+    ("cd docs || true; echo x > out.json", "the working directory is not known"),
+    ('echo x > "$(pwd)/o"', "command substitution"),
+    ("echo x > ~/o", "`~` is not expanded"),
+])
+def test_an_ask_for_an_unknown_path_says_what_to_change(command, hint):
+    result = verdict(command)
+    assert result and result[0] == "ask" and hint in result[1], (command, result)
+
+
+def _random_command(rnd, depth):
+    """A random small script of loops, assignments, subshells, `if` and `&&`/`||` that writes to a target made of a
+    variable, as (the command as the hook reads it, the same with each write printed instead of made)."""
+    variables, words = ["t", "u"], ["analysis", ".claude", "x", "a", "b"]
+
+    def target():
+        v = rnd.choice(variables)
+        return rnd.choice([f"${v}/f", f"analysis/${v}", f"${v}", f"analysis/${v}/g", "analysis/ok", f"${{{v}}}/f"])
+
+    def stmt(level):
+        kind = rnd.choice(["write", "write", "assign", "loop", "loop", "sub", "noop", "seq", "gh", "if", "and", "or"]
+                          if level else ["write", "assign", "noop"])
+        if kind == "write":
+            t = target()
+            return f"echo x > {t}", f'printf "%s\\n" "{t}"'
+        if kind == "gh":
+            r = rnd.choice(["$t", "$u", "scratch"])
+            return f"gh pr merge 5 -R owner/{r}", f'printf "G:%s\\n" "owner/{r}"'
+        if kind in ("assign", "noop"):
+            s = f"{rnd.choice(variables)}={rnd.choice(words + ['$t', '$u'])}" if kind == "assign" else ":"
+            return s, s
+        parts = [stmt(level - 1) for _ in range(rnd.randint(1, 3))]
+        if kind == "loop":
+            head = f"for {rnd.choice(variables)} in {' '.join(rnd.choice(words + ['$t', '$u']) for _ in parts)}; do "
+            return tuple(head + "; ".join(p[i] for p in parts) + "; done" for i in (0, 1))
+        if kind in ("and", "or"):
+            op = " && " if kind == "and" else " || "
+            return tuple(op.join(p[i] for p in parts[:2]) for i in (0, 1))
+        if kind == "if":
+            return tuple("if :; then " + "; ".join(p[i] for p in parts) + "; fi" for i in (0, 1))
+        if kind == "sub":
+            return tuple("( " + "; ".join(p[i] for p in parts) + " )" for i in (0, 1))
+        return tuple("; ".join(p[i] for p in parts) for i in (0, 1))
+
+    parts = [stmt(depth) for _ in range(rnd.randint(1, 3))]
+    return tuple("; ".join(p[i] for p in parts) for i in (0, 1))
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is the oracle")
+def test_what_a_policy_lets_through_writes_only_where_it_names():
+    """Whatever the hook allows, bash then writes only inside a data directory and merges only in a listed
+    repository: the loop variables, assignments and subshells cannot hide another place."""
+    import random
+    import subprocess
+    rnd = random.Random(20260101)
+    allowed = 0
+    for _ in range(1500):
+        command, oracle = _random_command(rnd, 3)
+        if verdict_with_policy(command):
+            continue
+        allowed += 1
+        out = subprocess.run(["bash", "-c", oracle], capture_output=True, text=True, cwd=tempfile.gettempdir(),
+                             check=False).stdout.split("\n")
+        for line in filter(None, out):
+            ok = line == "G:owner/scratch" if line.startswith("G:") else line == "analysis" or line.startswith("analysis/")
+            assert ok, (command, line)
+    assert allowed > 100  # the generator reaches commands the hook accepts

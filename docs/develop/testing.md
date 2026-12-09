@@ -95,7 +95,12 @@ tests/container/run.sh check    # ruff, reuse lint, and the tests that need no j
       is in the agent's temporary directory (`/tmp/claude-UID/`; removing needs a path inside a session's own
       directory, not the directories sessions share). A path is read only when the hook can tell where it points: a
       literal, or a variable set by a plain assignment that runs once, in order, and a `cd` is believed only for the
-      commands joined to it by `&&` (it may have failed).
+      commands joined to it by `&&` (it may have failed). The variable of a `for` over literal names (`for t in v1
+      v2`) is known to each of them until the loop ends or an assignment replaces it (a subshell leaves the outer
+      loop's variable as it was), but only where a path is placed (a redirection, `cp`, `tee`, `sed -i`): the worst
+      place any value leads to counts. A variable of several values anywhere else (a `gh` argument, the items of
+      another loop, an assignment) is unknown. One over a command's output, a glob, `..` or a name with a slash is
+      not known either.
     - **ask** (the permission prompt, with the reason): what the hook cannot prove safe and a person can judge. A
       repository script that is not tracked or differs from `HEAD` (the reason gives its checksum and the
       `git diff HEAD -- FILE` for a tracked script that changed; read the file itself when it is new); a script named
@@ -113,7 +118,18 @@ tests/container/run.sh check    # ruff, reuse lint, and the tests that need no j
       and the repository scripts.
 
   Substitutions such as `$(...)` are checked as commands of their own; the body of a heredoc is data. When one
-  command has several outcomes the worst wins (deny, then ask).
+  command has several outcomes the worst wins (deny, then ask). An ask names what to change when the cause is a path
+  the hook cannot place (a variable not set in the same command, a `cd` that may have failed, a substitution).
+- `.claude/hook-policy.json` is where the developer widens the ask rules for one piece of work; it sits in the
+  protected `.claude/`, so no command edits it, and a missing or malformed file or entry changes nothing:
+    - `gh_repos`: repositories (`OWNER/NAME`) whose pull requests the agent may create, merge, close, reopen, comment
+      on, edit or mark ready. The command names the repository once with `-R` or `--repo`, and every argument is a
+      literal: a substitution, an unset variable or a text read from a file (`--body-file`, `-F`) still asks, since
+      the text would go to a public place unseen. Everything else on GitHub asks as before.
+    - `data_dirs`: directories of the repository where a redirection, `cp`, `tee` or `sed -i` may write without
+      asking (git shows the change). Removing or moving from one still asks, since git may not hold the file yet;
+      `tar x` asks; an entry that is, holds or lies inside `.claude`, `.git`, `.githooks` or a protected script is
+      dropped. Keep both lists to what the current task needs.
 - `permissions.disableBypassPermissionsMode` removes the mode where hooks are not documented to hold, and deny rules
   for `Edit(./.claude/**)`, `Edit(./.git/**)` (where `core.fsmonitor` or an alias would run a program) and
   `Edit(./.githooks/**)` keep the agent from changing its own rails: the developer edits those files.
