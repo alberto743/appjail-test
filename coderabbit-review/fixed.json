@@ -1,23 +1,252 @@
 {
-  "PR32:0": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR32:5": {"status": "fixed", "ref": "c6f5f92", "note": "options canonicalized before the denylist; the denylist itself is a documented limit in docs/develop/testing.md"},
-  "PR32:6": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR32:7": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR32:8": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR32:10": {"status": "fixed", "ref": "c6f5f92", "note": "main() fails closed"},
-  "PR32:12": {"status": "fixed", "ref": "c6f5f92", "note": "testing.md guard rails qualified"},
-  "PR32:14": {"status": "limit", "ref": "docs/develop/testing.md", "note": "a tracked file is not a reviewed one: the guard is a guard rail, not a sandbox"},
-  "PR32:15": {"status": "limit", "ref": "docs/develop/testing.md", "note": "the command is checked, not the file Bash later opens"},
-  "PR34:20": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR34:21": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR34:22": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR34:23": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR37:0": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR37:1": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR37:3": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR37:4": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR37:5": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR37:7": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR37:8": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
-  "PR37:9": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"}
+  "PR32:0": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR32:5": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "options canonicalized before the denylist; the denylist itself is a documented limit in docs/develop/testing.md"
+  },
+  "PR32:6": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR32:7": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR32:8": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR32:10": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "main() fails closed"
+  },
+  "PR32:12": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "testing.md guard rails qualified"
+  },
+  "PR32:14": {
+    "status": "limit",
+    "ref": "docs/develop/testing.md",
+    "note": "a tracked file is not a reviewed one: the guard is a guard rail, not a sandbox"
+  },
+  "PR32:15": {
+    "status": "limit",
+    "ref": "docs/develop/testing.md",
+    "note": "the command is checked, not the file Bash later opens"
+  },
+  "PR34:20": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR34:21": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR34:22": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR34:23": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR37:0": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR37:1": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR37:3": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR37:4": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR37:5": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR37:7": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR37:8": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR37:9": {
+    "status": "fixed",
+    "ref": "c6f5f92",
+    "note": "host guard"
+  },
+  "PR34:6": {
+    "status": "fixed",
+    "ref": "a193df9",
+    "note": "snapshot kept only if the image metadata is what was hashed"
+  },
+  "PR35:8": {
+    "status": "fixed",
+    "ref": "a193df9",
+    "note": "swap_in hashes the image again after the snapshot"
+  },
+  "PR35:9": {
+    "status": "fixed",
+    "ref": "a193df9",
+    "note": "a failed pin check removes the record"
+  },
+  "PR35:11": {
+    "status": "fixed",
+    "ref": "a193df9",
+    "note": "wait capped at one second; no record past it"
+  },
+  "PR1:6": {
+    "status": "fixed",
+    "ref": "a193df9",
+    "note": "rollback step by step; originals kept in rescue/"
+  },
+  "PR35:6": {
+    "status": "limit",
+    "ref": "docs/decisions/isolation/tree-check.md",
+    "note": "writes through a shared mapping held before the snapshot: caught by the next full check"
+  },
+  "PR34:27": {
+    "status": "limit",
+    "ref": "docs/decisions/isolation/tree-check.md",
+    "note": "same limit; appimage.tree_metadata_digest docstring states it"
+  },
+  "PR34:25": {
+    "status": "fixed",
+    "ref": "a193df9",
+    "note": "the change-time claim and the threat table name the mapped-write exception"
+  },
+  "PR1:4": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "updater.restart: one write"
+  },
+  "PR1:15": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "candidate key holds the asset name"
+  },
+  "PR1:7": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "clock read for each app"
+  },
+  "PR17:5": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "UpdateRun built after apply_pattern"
+  },
+  "PR17:68": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "a new pattern without digests is decided by the downloaded bytes"
+  },
+  "PR1:29": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "digestless tier 1 candidate judged on its downloaded bytes"
+  },
+  "PR4:16": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "--verify keeps the quarantine"
+  },
+  "PR4:14": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "a mismatched --sha256 is an error"
+  },
+  "PR26:1": {
+    "status": "fixed",
+    "ref": "6a6f552",
+    "note": "the candidate copy goes through the run own stage"
+  },
+  "PR6:15": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "index_lock around every change"
+  },
+  "PR5:5": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "rollback is one write of state.json"
+  },
+  "PR5:7": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "catalogs under their sha256; state.json is the commit point"
+  },
+  "PR1:26": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "install(expect=) refuses a baseline that changed since the review"
+  },
+  "PR1:27": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "pruning under the lock, after the state; readers retry once"
+  },
+  "PR5:4": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "sweep holds the lock"
+  },
+  "PR4:33": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "source names may not end in .json"
+  },
+  "PR8:12": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "a saved appjail-db source is renamed with its catalogs"
+  },
+  "PR8:14": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "an unchanged catalog records its new commit"
+  },
+  "PR4:21": {
+    "status": "fixed",
+    "ref": "ee0f3b7",
+    "note": "a new strong ETag means a full download"
+  },
+  "PR4:23": {
+    "status": "fixed",
+    "ref": "ee0f3b7",
+    "note": "If-Range on every window; Content-Range checked"
+  },
+  "PR26:2": {
+    "status": "fixed",
+    "ref": "ee0f3b7",
+    "note": "the zone of a link-local literal is kept"
+  }
 }
