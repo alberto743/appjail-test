@@ -34,7 +34,8 @@ reviews:
           validated first.
         - Paths are resolved before any lexical normalization; os.path.normpath is never applied to a path that
           will be bound or opened.
-        - Every wait and sleep has an upper bound; every error path closes the descriptors and threads it owns.
+        - Every wait and sleep has an upper bound, except a wait for the app the user runs to exit (runner, jail), which
+          lasts as long as the app; every error path closes the descriptors and threads it owns.
         - Every write uses store.atomic_write or store.staging; every printed line goes through console.Console.
         - The manifest loader keeps refused values readable so that `appjail perms` can remove them; launch
           refuses them.
