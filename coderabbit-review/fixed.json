@@ -1,1 +1,23 @@
-{}
+{
+  "PR32:0": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR32:5": {"status": "fixed", "ref": "c6f5f92", "note": "options canonicalized before the denylist; the denylist itself is a documented limit in docs/develop/testing.md"},
+  "PR32:6": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR32:7": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR32:8": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR32:10": {"status": "fixed", "ref": "c6f5f92", "note": "main() fails closed"},
+  "PR32:12": {"status": "fixed", "ref": "c6f5f92", "note": "testing.md guard rails qualified"},
+  "PR32:14": {"status": "limit", "ref": "docs/develop/testing.md", "note": "a tracked file is not a reviewed one: the guard is a guard rail, not a sandbox"},
+  "PR32:15": {"status": "limit", "ref": "docs/develop/testing.md", "note": "the command is checked, not the file Bash later opens"},
+  "PR34:20": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR34:21": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR34:22": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR34:23": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR37:0": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR37:1": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR37:3": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR37:4": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR37:5": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR37:7": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR37:8": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"},
+  "PR37:9": {"status": "fixed", "ref": "c6f5f92", "note": "host guard"}
+}

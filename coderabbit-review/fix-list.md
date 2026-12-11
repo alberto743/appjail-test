@@ -1,6 +1,6 @@
 # Fix list: the findings still relevant at HEAD, in priority order
 
-Generated from `findings-prioritized.json` by `fix-list.jq`; the data come from `priority.jq` and `curation.json`. Only class A (418 findings, each confirmed by reading HEAD) is listed.
+Generated from `findings-prioritized.json` by `fix-list.jq`; the data come from `priority.jq` and `curation.json`. Only class A (397 findings, each confirmed by reading HEAD) is listed.
 
 ## How a finding gets its priority
 
@@ -25,36 +25,9 @@ Inside a priority the findings are grouped by area of the code and sorted by Cod
 6. **Documentation that over-claims** (P3): the same few sentences recur (quarantine without its exceptions, host network, `network_host`, microphone in pulse mode, key files in a granted folder); fix them once in `principles.md` and the concept pages and the rest follow.
 7. P2 and P4 as time allows; the test findings that leak environment variables or depend on the umask are one small helper each.
 
-## P1: 75 findings
+## P1: 63 findings
 
 Breaks a security or integrity guarantee, or loses or corrupts state.
-
-### Claude Code host guard (12)
-
-- **Major** `.claude/hooks/host_exec_guard.py:430` `PR34:20`: Resolve write destinations before collapsing parent components.
-  - _classify normalises the path with os.path.normpath before os.path.realpath, so a `link/..` component is collapsed before the symlink is seen. Read at HEAD.
-- **Major** `.claude/hooks/host_exec_guard.py:872` `PR34:22`: Check substitutions in the directory where Bash runs them.
-  - _check runs _substitutions over the whole text before _commands walks the cd chain, so $(...) bodies are analysed from the starting directory.
-- **Major** `.claude/hooks/host_exec_guard.py:678` `PR37:3`: Ask when the `awk` program is not known.
-  - _awk scans the literal argument; a $var program text is scanned unexpanded and AWK_RISK sees only the reference.
-- **Major** `.claude/hooks/host_exec_guard.py:432` `PR34:21`: Check actual glob destinations before allowing writes.
-  - _classify calls realpath on the unexpanded word; a glob inside a scratch path is not expanded, so a matching directory symlink is not seen.
-- **Major** `.claude/hooks/host_exec_guard.py:748` `PR37:5`: Apply protected-descendant checks to recursive copies.
-  - _files sets recursive only for mv and rm -r; cp -a or -R into a directory is not treated as recursive, so the protected-descendant check is not applied.
-- **Major** `.claude/hooks/host_exec_guard.py:921` `PR37:9`: Relative script names resolve from the project root, not the Bash directory.
-  - The hook starts every check with the project root as cwd and keeps nothing between Bash calls, while Claude Code keeps a successful cd.
-- **Major** `.claude/hooks/host_exec_guard.py:223` `PR32:5`: Replace the per-tool denylist for the `READ_ONLY` utilities with exact option allowlists.
-  - sort checks startswith of --compress-program, -o and --output: the abbreviation --out is not matched; uniq has no operand check; READ_ONLY is still a denylist. Also: The same abbreviation problem applies to every denylisted long option: FIND_DENY, rg --pre and GIT_DENY (PR32:7).
-- **Major** `.claude/hooks/host_exec_guard.py:217` `PR32:6`: Check the arguments that Bash will supply to restricted tools.
-  - VARIABLE only matches $NAME and ${NAME}; -${PWD:+delete} stays literal in the argument list and FIND_DENY does not match it. No test uses a parameter-expansion operator.
-- **Major** `.claude/hooks/host_exec_guard.py:250` `PR32:7`: Option matching in the git denylist misses attached values and long-option abbreviations, so those forms still run programs.
-  - _git compares the text before = with GIT_DENY[sub] exactly: attached short values (-x<cmd>) and long-option abbreviations are not matched.
-- **Major** `.claude/hooks/host_exec_guard.py:262` `PR32:8`: Attached short-option values bypass the `gh api` read-only check.
-  - The gh api check matches -X, -f, -F exactly and only the long options with `=`; `-XPOST` or `-fkey=value` pass.
-- **Major** `.claude/hooks/host_exec_guard.py:294` `PR32:10`: An unexpected exception in the hook lets a denied command run.
-  - main() has no try/except: an unexpected exception exits non-zero without a deny decision, and a non-blocking hook error lets the command run.
-- **Major** `.claude/hooks/host_exec_guard.py:26` `PR32:0`: Deny a second positional operand for `uniq`. Without that check, `uniq` can write files outside the scratch directory.
-  - uniq is in READ_ONLY and host_exec_guard.py has no uniq operand check (only sort, printf, find, rg, tree): `uniq in ~/.bashrc` is not stopped.
 
 ### catalog and index (8)
 
@@ -197,7 +170,7 @@ Breaks a security or integrity guarantee, or loses or corrupts state.
 - **Trivial** (review-summary note) `PR18:12`: grants._removable_media judges the path only, never whether anything is mounted there.
   - grants._removable_media judges the path only, never whether anything is mounted there.
 
-## P2: 109 findings
+## P2: 101 findings
 
 Defects in shipped code that do not cross a security boundary, and the commit-hygiene checks.
 
@@ -217,21 +190,6 @@ Defects in shipped code that do not cross a security boundary, and the commit-hy
   - The issue title includes the project's current target (the project targets X), so a changed target changes the title and the exact-title check no longer matches a closed issue.
 - **Minor** `.github/scripts/check_platforms.py:115` `PR24:1`: Check beyond the latest 200 issues before creating a report.
   - check_platforms lists issues with --limit 200.
-
-### Claude Code host guard (6)
-
-- **Minor** `.claude/hooks/host_exec_guard.py:900` `PR34:23`: Ask when Git cannot start.
-  - tracked_unmodified.git() calls subprocess.run without catching OSError; a missing git escapes check().
-- **Minor** `.claude/hooks/host_exec_guard.py:303` `PR37:0`: Keep quoted punctuation in the argument.
-  - _tokens treats any token made only of punctuation characters as operators after shlex has removed the quotes, so a quoted () argument becomes two operators (fails closed: a denial).
-- **Minor** `.claude/hooks/host_exec_guard.py:372` `PR37:1`: Preserve `&&` across a continuation newline.
-  - After && the continuation newline is a separate token, so before is a newline and the cwd chain from cd is dropped (fails closed: an extra prompt or denial).
-- **Minor** `.claude/hooks/host_exec_guard.py:699` `PR37:4`: Check the extraction directory specified by `--directory`.
-  - _tar reads only -C for the extraction directory, not --directory.
-- **Minor** `.claude/hooks/host_exec_guard.py:882` `PR37:7`: Preserve the inherited working directory at subshell entry.
-  - At ( the next command has before equal to ( which is not in continues, so the chain cwd is cleared inside the subshell (an extra prompt).
-- **Minor** `.claude/hooks/host_exec_guard.py:906` `PR37:8`: Do not prompt when only a tracked script's timestamp changes.
-  - tracked_unmodified uses git diff-index --name-only HEAD, which lists stat-dirty files whose content is unchanged (an extra prompt).
 
 ### GUI (16)
 
@@ -371,14 +329,10 @@ Defects in shipped code that do not cross a security boundary, and the commit-hy
 - **Minor** `src/appjail/grants.py:151` `PR8:5`: Keep existing grants removable after the policy change.
   - See PR12:1: strict validation on load.
 
-### state, races and rollback (review-summary notes) (36)
+### state, races and rollback (review-summary notes) (34)
 
 - **Major** (review-summary note) `PR5:8`: Same defect as PR5:2: cmd_index.add_hint prints the catalog URL unquoted.
   - Same defect as PR5:2: cmd_index.add_hint prints the catalog URL unquoted.
-- **Major** (review-summary note) `PR32:14`: The hook only compares a repository script with HEAD; nothing records who reviewed that revision, and the agen
-  - The hook only compares a repository script with HEAD; nothing records who reviewed that revision, and the agent can commit if permissions allow.
-- **Major** (review-summary note) `PR32:15`: The script check is made on the command text before Bash runs; an earlier part of the same command can still c
-  - The script check is made on the command text before Bash runs; an earlier part of the same command can still change what runs (checked by reading tracked_unmodified and _script).
 - **Minor** (review-summary note) `PR5:9`: indexstore.rollback writes current.json, then previous.json, without a journal: an interruption between them l
   - indexstore.rollback writes current.json, then previous.json, without a journal: an interruption between them leaves both files holding the older catalog.
 - **Minor** (review-summary note) `PR8:18`: See PR12:1: strict validation on load.
@@ -654,11 +608,11 @@ Documents that promise more than the code, and tests that can pass vacuously.
 - **Major** `tests/test_relay.py:93` `PR30:51`: Bound the wait for the supervisor to open the FIFO.
   - test_relay.push opens the FIFO with a blocking os.open(fifo, O_WRONLY).
 
-## P4: 135 findings
+## P4: 134 findings
 
 Test, tooling and development-documentation hygiene.
 
-### documentation (25)
+### documentation (24)
 
 - **Minor** `docs/compositor-assessment/proxy-ubuntu-26.04.json:369` `PR34:24`: The "Passes" column in the assessment table omits what it does not judge.
   - The Passes column header in the ASSESSMENT.md tables is unchanged and the page does not say what it does not judge.
@@ -708,8 +662,6 @@ Test, tooling and development-documentation hygiene.
   - ASSESSMENT.md runs cloud-init status --wait right after start.sh, with no wait for SSH.
 - **Minor** `docs/guide/gui.md:15` `PR17:115`: Document the limit on dialog review text.
   - guide/gui.md says the dialog shows the facts printed just before, while gui/console.py passes only the last 40 lines.
-- **Minor** `docs/develop/testing.md:93` `PR32:12`: Qualify the claims about what the guard denies.
-  - testing.md still calls the allowed tools read-only and the awk and sed programs read-only, while the guard has open write and exec forms. Also: .claude/hooks/host_exec_guard.py
 
 ### state, races and rollback (review-summary notes) (2)
 
@@ -941,7 +893,32 @@ Test, tooling and development-documentation hygiene.
 
 - `E1` (open, like `PR17:1`) `src/appjail/linger.py` SUPERVISOR: stat(): The linger supervisor reads /proc/PID/stat in text mode and catches only OSError; a process name that is not UTF-8 raises UnicodeDecodeError and ends the supervisor. tests/test_rules.py lists it in PROC_TEXT_KNOWN.
 
-## Closed: 0 findings
+## Closed: 21 findings
 
-None yet.
+| Status | Count |
+|---|---|
+| fixed | 19 |
+| limit | 2 |
+
+- `PR34:20` `.claude/hooks/host_exec_guard.py:430`: fixed, c6f5f92
+- `PR34:22` `.claude/hooks/host_exec_guard.py:872`: fixed, c6f5f92
+- `PR37:3` `.claude/hooks/host_exec_guard.py:678`: fixed, c6f5f92
+- `PR34:21` `.claude/hooks/host_exec_guard.py:432`: fixed, c6f5f92
+- `PR37:5` `.claude/hooks/host_exec_guard.py:748`: fixed, c6f5f92
+- `PR37:9` `.claude/hooks/host_exec_guard.py:921`: fixed, c6f5f92
+- `PR32:5` `.claude/hooks/host_exec_guard.py:223`: fixed, c6f5f92
+- `PR32:6` `.claude/hooks/host_exec_guard.py:217`: fixed, c6f5f92
+- `PR32:7` `.claude/hooks/host_exec_guard.py:250`: fixed, c6f5f92
+- `PR32:8` `.claude/hooks/host_exec_guard.py:262`: fixed, c6f5f92
+- `PR32:10` `.claude/hooks/host_exec_guard.py:294`: fixed, c6f5f92
+- `PR32:0` `.claude/hooks/host_exec_guard.py:26`: fixed, c6f5f92
+- `PR32:14` (review-summary note): limit, docs/develop/testing.md
+- `PR32:15` (review-summary note): limit, docs/develop/testing.md
+- `PR34:23` `.claude/hooks/host_exec_guard.py:900`: fixed, c6f5f92
+- `PR37:0` `.claude/hooks/host_exec_guard.py:303`: fixed, c6f5f92
+- `PR37:1` `.claude/hooks/host_exec_guard.py:372`: fixed, c6f5f92
+- `PR37:4` `.claude/hooks/host_exec_guard.py:699`: fixed, c6f5f92
+- `PR37:7` `.claude/hooks/host_exec_guard.py:882`: fixed, c6f5f92
+- `PR37:8` `.claude/hooks/host_exec_guard.py:906`: fixed, c6f5f92
+- `PR32:12` `docs/develop/testing.md:93`: fixed, c6f5f92
 
