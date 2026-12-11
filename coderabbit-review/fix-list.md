@@ -937,3 +937,11 @@ Test, tooling and development-documentation hygiene.
 - **Trivial** `tests/test_claude_hook.py:105` `PR32:13`: Add multi-line and attached-option cases to the policy tables.
   - tests/test_claude_hook.py has no case with an attached or abbreviated option such as sed -ew, --expr=, gh api -XPOST or sort --out=.
 
+## Found elsewhere while fixing: 1
+
+- `E1` (open, like `PR17:1`) `src/appjail/linger.py` SUPERVISOR: stat(): The linger supervisor reads /proc/PID/stat in text mode and catches only OSError; a process name that is not UTF-8 raises UnicodeDecodeError and ends the supervisor. tests/test_rules.py lists it in PROC_TEXT_KNOWN.
+
+## Closed: 0 findings
+
+None yet.
+

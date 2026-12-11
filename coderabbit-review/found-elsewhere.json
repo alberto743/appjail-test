@@ -1,0 +1,11 @@
+[
+  {
+    "id": "E1",
+    "related": "PR17:1",
+    "file": "src/appjail/linger.py",
+    "where": "SUPERVISOR: stat()",
+    "class": "fail open: strict decoding of /proc text",
+    "note": "The linger supervisor reads /proc/PID/stat in text mode and catches only OSError; a process name that is not UTF-8 raises UnicodeDecodeError and ends the supervisor. tests/test_rules.py lists it in PROC_TEXT_KNOWN.",
+    "status": "open"
+  }
+]
