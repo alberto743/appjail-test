@@ -10,6 +10,7 @@ Each rule has two lists, keyed by (module, function):
 A new place that matches a pattern and is in neither list fails the test."""
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,16 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "appjail"
 # Python source kept in a string and run elsewhere (in a jail): (module, constant name)
-EMBEDDED = [("linger.py", "SUPERVISOR")]
+EMBEDDED = [("linger.py", "SUPERVISOR"), ("relay.py", "RELAY")]
+
+
+def _program(value):
+    """The text of an embedded program: a string, or a string with `.replace("@NAME@", ...)` filling its numbers."""
+    while isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "replace":
+        value = value.func.value
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        return re.sub(r"@[A-Z]+@", "0", value.value)
+    return None
 
 
 def _sources():
@@ -28,10 +38,11 @@ def _sources():
         for module, constant in EMBEDDED:
             if module != rel:
                 continue
-            for node in ast.walk(tree):
-                if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == constant for t in node.targets)
-                        and isinstance(node.value, ast.Constant)):
-                    yield f"{rel}:{constant}", ast.parse(node.value.value)
+            programs = [_program(node.value) for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                        and any(isinstance(t, ast.Name) and t.id == constant for t in node.targets)]
+            assert programs and None not in programs, f"{rel}: {constant} is no longer a program the test can read"
+            for text in programs:
+                yield f"{rel}:{constant}", ast.parse(text)
 
 
 def _walk(rel, node, func, chain):
@@ -56,15 +67,19 @@ def _name(call):
     return f.id if isinstance(f, ast.Name) else ""
 
 
-def _kw(call, name):
-    return any(k.arg == name for k in call.keywords)
+def _lenient(call):
+    """Whether the call decodes with an error handler that does not raise: errors= a literal other than "strict"."""
+    return any(k.arg == "errors" and isinstance(k.value, ast.Constant) and isinstance(k.value.value, str)
+               and k.value.value != "strict" for k in call.keywords)
 
 
 def _check(found, allowed, known):
     unexpected = found - set(allowed) - set(known)
     stale = set(known) - found
+    unmatched = set(allowed) - found  # a place the scan does not reach, or that no longer exists
     assert not unexpected, f"new places breaking the rule (fix them, or add to ALLOWED with a reason): {sorted(unexpected)}"
     assert not stale, f"fixed places still listed in KNOWN (remove them): {sorted(stale)}"
+    assert not unmatched, f"ALLOWED places the scan does not find (fix the scan or the list): {sorted(unmatched)}"
 
 
 # Resolve before normalizing: os.path.normpath collapses `link/..` before the link is seen.
@@ -106,15 +121,15 @@ def test_proc_is_read_without_strict_decoding():
             for call in (n for n in ast.walk(func) if isinstance(n, ast.Call)):
                 name = _name(call)
                 text_open = name == "open" and not any(isinstance(a, ast.Constant) and "b" in str(a.value) for a in call.args[1:])
-                if (name.endswith(".read_text") or text_open) and not _kw(call, "errors"):
+                if (name.endswith(".read_text") or text_open) and not _lenient(call):
                     found.add((rel, func.name))
     _check(found, {}, PROC_TEXT_KNOWN)
 
 
 # Bounded waits: a sleep on a computed value is capped with min(...), or listed with the bound that holds.
 SLEEP_ALLOWED = {
-    ("relay.py", "take"): "tokens is in [0, 1) here, so the wait is below 1 / RATE",
-    ("relay.py", "serve"): "max(0, born + SETTLE - now) is at most SETTLE",
+    ("relay.py:RELAY", "take"): "tokens is in [0, 1) here, so the wait is below 1 / RATE",
+    ("relay.py:RELAY", "serve"): "max(0, born + SETTLE - now) is at most SETTLE",
 }
 SLEEP_KNOWN = set()
 
@@ -149,8 +164,11 @@ DUMP_KNOWN = {
 
 
 def _under_app_lock(chain):
+    """Whether the call runs inside `with store.app_lock(...)` of its own function: a function defined inside the block
+    may be called after it ends, so the search stops at the nearest enclosing definition."""
+    scopes = [n for n, node in enumerate(chain) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))]
     return any(isinstance(n, ast.With) and any(isinstance(i.context_expr, ast.Call) and _name(i.context_expr) == "store.app_lock"
-                                               for i in n.items) for n in chain)
+                                               for i in n.items) for n in chain[scopes[-1] + 1 if scopes else 0:])
 
 
 def test_manifest_written_under_the_app_lock():
@@ -183,3 +201,22 @@ def test_window_threads_are_not_daemons():
 @pytest.mark.parametrize("allowed", [NORMPATH_ALLOWED, SLEEP_ALLOWED, DUMP_ALLOWED, DAEMON_ALLOWED])
 def test_every_exception_has_a_reason(allowed):
     assert all(isinstance(why, str) and why for why in allowed.values())
+
+
+def _first_call(source, name):
+    return next((call, chain) for _, _, call, chain in _walk("t.py", ast.parse(source), "<module>", ()) if _name(call) == name)
+
+
+def test_a_function_defined_under_the_lock_is_not_under_it():
+    _, chain = _first_call("with store.app_lock(n):\n    def later():\n        manifest.dump(p, m)\n", "manifest.dump")
+    assert not _under_app_lock(chain)
+    _, chain = _first_call("def f():\n    with store.app_lock(n):\n        manifest.dump(p, m)\n", "manifest.dump")
+    assert _under_app_lock(chain)
+
+
+@pytest.mark.parametrize(("errors", "lenient"), [
+    ("", False), (", errors='strict'", False), (", errors=None", False), (", errors=e", False),
+    (", errors='replace'", True), (", errors='surrogateescape'", True)])
+def test_only_a_handler_that_does_not_raise_is_lenient(errors, lenient):
+    call, _ = _first_call(f"p.read_text(encoding='utf-8'{errors})", "p.read_text")
+    assert _lenient(call) is lenient

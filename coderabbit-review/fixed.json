@@ -278,5 +278,30 @@
     "status": "fixed",
     "ref": "db75922",
     "note": "the stage is kept (.appjail-keep) and the note names it"
+  },
+  "PR43:1": {
+    "status": "fixed",
+    "ref": "1037795",
+    "note": "store.file_lock exists since wave 2; the review read the tree before it"
+  },
+  "PR43:2": {
+    "status": "fixed",
+    "ref": "3f58961",
+    "note": "the rule names the wait for the app as its exception"
+  },
+  "PR43:3": {
+    "status": "fixed",
+    "ref": "3f58961",
+    "note": "RELAY is scanned; an unmatched ALLOWED entry fails"
+  },
+  "PR43:4": {
+    "status": "fixed",
+    "ref": "3f58961",
+    "note": "the lock search stops at the nearest function"
+  },
+  "PR43:5": {
+    "status": "fixed",
+    "ref": "3f58961",
+    "note": "errors= must be a literal handler other than strict"
   }
 }
