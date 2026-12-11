@@ -597,6 +597,60 @@ def test_tier4_asset_swapped_during_quarantine_is_blocked_and_restarts_the_clock
     assert list(store.staging_root().iterdir()) == []
 
 
+def test_a_restarted_quarantine_saves_its_clock_and_hash_in_one_write(h, monkeypatch):
+    installed(h, client=FakeClient(release_=release(asset(sha=""))))
+    update(h, tier4_client())
+    first = updater.pending_path("app").read_text()
+    writes = []
+    monkeypatch.setattr(updater, "_write_pending", lambda name, data: writes.append(data) or (_ for _ in ()).throw(
+        OSError("disk full")))
+    swapped = NEW_IMAGE[:-1] + b"X"
+    code, _c = update(h, tier4_client(), now=T0 + timedelta(days=8), download=h.download(swapped))
+    assert code == 1 and len(writes) == 1 and writes[0]["sha256"] == hashlib.sha256(swapped).hexdigest()
+    assert updater.pending_path("app").read_text() == first  # a failed write keeps the record that sees the change
+
+
+def test_two_assets_of_a_release_without_digests_have_a_clock_each():
+    rel = release2(sha="")
+    other = github.Asset("App-2.0-aarch64.AppImage", rel.assets[0].size, "", rel.assets[0].url)
+    assert updater.candidate_key(rel, rel.assets[0]) != updater.candidate_key(rel, other)
+
+
+def test_each_app_of_a_batch_is_first_seen_when_it_is_checked(h):
+    installed(h)
+    h.add(source="o/Other", extra=("--name", "other"))
+    times = iter([T0, T0 + timedelta(hours=2)])
+    console = Script(["y"] * 10)
+    args = cli.build_parser().parse_args(["update"])
+    svc = Services(download=h.download(NEW_IMAGE), extract=h.extract, extract_ok=lambda: True)
+    cli.cmd_update(args, FakeClient(release_=release2()), console, svc, now=lambda: next(times))
+    assert updater.load_pending("app")["first_seen"] == "2026-10-17T00:00:00Z"
+    assert updater.load_pending("other")["first_seen"] == "2026-10-17T02:00:00Z"
+
+
+def test_a_new_pattern_reaches_the_installed_record(h):
+    path = installed(h)
+    code, _c = update(h, FakeClient(release_=release2()), days=0, extra=("--pattern", "App-*.AppImage"))
+    assert code == 0 and manifest.load(path).asset_pattern == "App-*.AppImage" and manifest.load(path).version == "v2.0"
+
+
+def test_a_new_pattern_without_digests_is_not_taken_for_the_installed_asset(h):
+    # same tag and time as the installed release, another asset: only its bytes tell
+    path = installed(h, client=FakeClient(release_=release(asset(sha=""))))
+    rel = release(asset(sha=""), asset(name="App-1.0-aarch64.AppImage", sha="", size=len(NEW_IMAGE)))
+    code, c = update(h, FakeClient(release_=rel), days=0, answers=("y", "y"),
+                      extra=("--pattern", "App-1.0-aarch64.AppImage"))
+    assert code == 0 and manifest.load(path).sha256 == NEW_SHA, c.text
+
+
+def test_a_new_pattern_without_digests_that_selects_the_same_bytes_is_current(h):
+    path = installed(h, client=FakeClient(release_=release(asset(sha=""))))
+    rel = release(asset(sha=""), asset(name="App-1.0-renamed.AppImage", sha=""))
+    code, c = update(h, FakeClient(release_=rel), days=0, download=h.download(FAKE_APPIMAGE),
+                     extra=("--pattern", "App-1.0-renamed.AppImage"))
+    assert code == 0 and "the same content as the installed file" in c.text and manifest.load(path).sha256 == SHA
+
+
 def test_tier4_unchanged_asset_installs_after_the_quarantine(h):
     path = installed(h, client=FakeClient(release_=release(asset(sha=""))))
     update(h, tier4_client())
@@ -666,15 +720,17 @@ def test_an_unrecordable_release_keeps_the_old_install(h):
     assert list(store.staging_root().iterdir()) == []
 
 
-@pytest.mark.parametrize("sha256, says", [
-    ("ab" * 32, "no build attestation for this asset on GitHub"),
-    ("", "GitHub gives no digest for this asset, so its build attestation cannot be looked up"),
-])
-def test_a_tier1_block_says_why_the_attestation_is_missing(sha256, says):
+def test_a_tier1_block_says_why_the_attestation_is_missing():
     m = SimpleNamespace(owner_id=7, evidence_tier=1)
-    reasons = updater.blocks(m, SimpleNamespace(owner_id=7), SimpleNamespace(sha256=sha256, base_tier=3 if sha256 else 4),
+    reasons = updater.blocks(m, SimpleNamespace(owner_id=7), SimpleNamespace(sha256="ab" * 32, base_tier=3),
                              attested=False)
-    assert reasons == [f"EVIDENCE DOWNGRADE: tier 1 → 3 or 4 ({says})"]
+    assert reasons == ["EVIDENCE DOWNGRADE: tier 1 → 3 (no build attestation for this asset on GitHub)"]
+
+
+def test_a_tier1_candidate_without_a_digest_is_judged_on_its_downloaded_bytes():
+    # GitHub gives no digest to look the attestation up by: that is not known missing, the download decides
+    m = SimpleNamespace(owner_id=7, evidence_tier=1)
+    assert updater.blocks(m, SimpleNamespace(owner_id=7), SimpleNamespace(sha256="", base_tier=4), attested=None) == []
 
 
 def test_pattern_option_follows_a_renamed_asset_and_is_saved(h):

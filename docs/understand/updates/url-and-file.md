@@ -26,7 +26,7 @@ home that `remove` and `add` would delete.
   the jail, after asking.
 - **A changed file is a candidate**, keyed by its hash, and goes through the quarantine. It is kept on disk meanwhile;
   at the end, a conditional request confirms the server still serves it, and the stored copy is installed without a
-  second download. `--verify` forces a full download and comparison.
+  second download. `--verify` forces a full download and comparison; it does not end the quarantine sooner.
 - **File apps.** `update APP --file PATH` replaces the image: the hash difference, a confirmation, extraction in the
   jail, rollback on failure. There is no quarantine: you hold the bytes.
 - **Evidence.** A tier 5 app given a matching `--sha256` becomes tier 4; a tier 4 app stays tier 4 only when each new

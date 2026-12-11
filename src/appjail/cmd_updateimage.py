@@ -96,6 +96,7 @@ def update_file(run):
             raise Abort("the file changed while it was copied")
         digest = store.sha256_file(staged)
         if digest == m.sha256:
+            check_expected(digest, expected)  # a --sha256 that does not match the file is an error, not ignored
             if not confirm_installed_hash(run, expected):
                 console.out("  this is the installed file already")
             return "current"
@@ -237,6 +238,9 @@ def download_and_decide(run, pending, where, expected):
             console.warn(DOWNGRADE)
             return "blocked"
         if comparing and pending["sha256"] == digest:
+            due = updater.quarantine_ends(updater.parse_stamp(pending["first_seen"]), run.args.quarantine)
+            if run.now < due:  # --verify confirms the candidate; it does not shorten its quarantine
+                return report_waiting(console, pending, due, "the download matches the recorded candidate")
             return conclude(run, stage, staged, digest, info, expected)
         if pending:
             console.warn(f"CHANGED DURING QUARANTINE: the file hashed {pending['sha256']} when first seen but is "
@@ -251,7 +255,7 @@ def start_quarantine(run, stage, staged, digest, info, expected):
     show_change(run.console, run.m, digest, tier, info["size"])
     updater.clear_pending(run.name)
     pending = updater.pending_image(run.name)
-    part = pending.with_name(pending.name + ".part")
+    part = stage / "pending.AppImage"  # this run's own copy, removed with its stage if anything fails
     shutil.copyfile(staged, part)
     os.replace(part, pending)  # a crash leaves no half-written pending image under its real name
     updater.record_url_candidate(run.name, version_of(digest), run.now, digest, fp, info["etag"], info["last_modified"])
