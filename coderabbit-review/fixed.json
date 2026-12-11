@@ -248,5 +248,35 @@
     "status": "fixed",
     "ref": "ee0f3b7",
     "note": "the zone of a link-local literal is kept"
+  },
+  "PR42:6": {
+    "status": "fixed",
+    "ref": "db75922",
+    "note": "a pending candidate of the installed release keeps the reselection"
+  },
+  "PR42:7": {
+    "status": "fixed",
+    "ref": "db75922",
+    "note": "reselection only within the installed release: the older-release guard holds"
+  },
+  "PR42:8": {
+    "status": "fixed",
+    "ref": "db75922",
+    "note": "a waiting candidate is always compared; same bytes keep the clock and take the new validators"
+  },
+  "PR42:9": {
+    "status": "fixed",
+    "ref": "db75922",
+    "note": "no directory deleted for a malformed name"
+  },
+  "PR42:10": {
+    "status": "fixed",
+    "ref": "db75922",
+    "note": "a legacy file is read only when the state names its digest"
+  },
+  "PR42:11": {
+    "status": "fixed",
+    "ref": "db75922",
+    "note": "the stage is kept (.appjail-keep) and the note names it"
   }
 }
