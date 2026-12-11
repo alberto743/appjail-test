@@ -3,12 +3,14 @@
 
 import hashlib
 import json
+import os
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from appjail import appimage, cli, github, manifest, store, updater
+from appjail import appimage, cli, github, install, manifest, store, treecheck, updater
 from appjail.cli import Abort
 from appjail.services import Services
 
@@ -153,6 +155,41 @@ def test_failure_while_swapping_restores_the_old_install(h, monkeypatch):
     assert store.check_record("app").read_text() == record
     assert (store.root_path("app") / "AppRun").exists()
     assert manifest.load(path).sha256 == SHA
+
+
+def test_a_restore_that_fails_keeps_the_original_and_finishes_the_rest(h, monkeypatch):
+    path = installed(h)
+    monkeypatch.setattr(manifest, "dump", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    replace = os.replace
+
+    def flaky(src, dst):
+        if Path(src).name == "old-root" and Path(dst) == store.root_path("app"):  # putting the old tree back fails
+            raise OSError("I/O error")
+        return replace(src, dst)
+
+    monkeypatch.setattr(install.os, "replace", flaky)
+    code, c = update(h, FakeClient(release_=release2()), days=0)
+    assert code == 1 and "disk full" in c.text
+    assert "could not restore root" in c.text and "is kept in" in c.text
+    kept = list(store.rescue_dir().glob("app-*-old-root"))
+    assert len(kept) == 1 and (kept[0] / "AppRun").exists()  # the original tree, out of the stage that is removed
+    assert store.appimage_path("app").read_bytes() == FAKE_APPIMAGE  # the other steps of the rollback still ran
+    assert store.root_marker("app").read_text().strip() == SHA
+    assert manifest.load(path).sha256 == SHA
+
+
+def test_an_image_changed_after_its_hash_is_not_recorded_as_verified(h, monkeypatch):
+    installed(h)
+    snapshot = treecheck.snapshot
+
+    def snapshot_then_change(name):
+        snap = snapshot(name)
+        store.appimage_path(name).write_bytes(b"changed after the hash")
+        return snap
+
+    monkeypatch.setattr(treecheck, "snapshot", snapshot_then_change)
+    code, _c = update(h, FakeClient(release_=release2()), days=0)
+    assert code == 0 and not store.check_record("app").exists()  # the next start checks in full
 
 
 def test_a_failed_swap_removes_a_record_that_was_not_there(h, monkeypatch):

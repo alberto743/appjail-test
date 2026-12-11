@@ -47,6 +47,14 @@ def error_text(line):
     return line if line.startswith("canceled") else "error: " + line
 
 
+def report_failure(console, e, prefix=""):
+    """An error, then each note added to it (what a rollback could not undo, and where it kept the original)."""
+    text = str(e)
+    console.error(text if text.startswith(prefix) else prefix + text)
+    for note in getattr(e, "__notes__", ()):
+        console.error(note)
+
+
 class Console:
     """Terminal I/O. Every line goes through textsafe, so callers cannot leak escapes.
 

@@ -116,9 +116,7 @@ SLEEP_ALLOWED = {
     ("relay.py", "take"): "tokens is in [0, 1) here, so the wait is below 1 / RATE",
     ("relay.py", "serve"): "max(0, born + SETTLE - now) is at most SETTLE",
 }
-SLEEP_KNOWN = {
-    ("treecheck.py", "snapshot"),  # PR35:11: a change time in the future sleeps for the whole difference
-}
+SLEEP_KNOWN = set()
 
 
 def test_sleeps_are_bounded():
@@ -127,6 +125,8 @@ def test_sleeps_are_bounded():
         if _name(call) not in ("time.sleep", "sleep") or not call.args:
             continue
         arg = call.args[0]
+        while isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Div | ast.Mult) and isinstance(arg.right, ast.Constant):
+            arg = arg.left  # a bounded value in other units (min(wait, MAX) / 1e9) is still bounded
         if isinstance(arg, ast.Constant) or isinstance(arg, ast.Name) and arg.id.isupper():
             continue  # a literal or a module constant
         if isinstance(arg, ast.Call) and _name(arg) == "min":

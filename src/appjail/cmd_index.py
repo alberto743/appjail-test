@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from . import catalog, github, index, indexstore, jail, manifest, store
 from .catalog import IndexProblem
-from .console import Abort, human_size
+from .console import Abort, human_size, report_failure
 from .errors import JailError
 from .imagesrc import regular_file
 
@@ -175,7 +175,7 @@ def cmd_index_update(args, console, client=None, download_url=jail.download_url,
             text, commit = fetch_text(source, args, console, client, download_url)
             review_and_install(source, text, console, now, commit)
         except (IndexProblem, Abort) as e:
-            console.error(f"{name}: {e}")
+            report_failure(console, e, f"{name}: ")
             status = 1
     return status
 

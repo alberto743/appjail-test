@@ -88,8 +88,10 @@ def full_check(name, m, extract, say, warn=None, before_extract=None):
     """
     image = store.appimage_path(name)
     snap = treecheck.snapshot(name)  # before the hashes: a change made while they run is not recorded as verified
+    hashed = treecheck.image_key(name) if snap is None else snap["image"]  # what the hash below is of
     digest = store.sha256_file(image)
     if digest != m.sha256:
+        treecheck.write(name, m.sha256, None)  # a failed check leaves no record that lets a start skip the hash
         raise RunError(f"{name}: the stored AppImage does not match the pinned sha256 "
                        f"(pinned {m.sha256[:16]}…, found {digest[:16]}…); refusing to run")
     root, marker = store.root_path(name), store.root_marker(name)
@@ -112,7 +114,9 @@ def full_check(name, m, extract, say, warn=None, before_extract=None):
         except appimage.EXTRACT_ERRORS as e:
             raise RunError(f"cannot extract {name}: {e}") from e
         store.atomic_write(marker, digest + "\n")
-        snap = treecheck.snapshot(name)
+        after = treecheck.snapshot(name)  # the new tree's metadata, before its digest
+        # the AppImage's metadata must still be what it was before the hash, or a change since is recorded as verified
+        snap = after if hashed is not None and after is not None and after["image"] == hashed else None
         store.atomic_write(tree_mark, appimage.tree_digest(root) + "\n")
     treecheck.write(name, digest, snap)
     return not valid

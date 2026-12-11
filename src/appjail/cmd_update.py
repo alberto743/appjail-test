@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from . import github, history, manifest, store, updater
 from .cmd_updateimage import update_file, update_url
-from .console import INDENTED_LABEL, Abort, human_size
+from .console import INDENTED_LABEL, Abort, human_size, report_failure
 from .errors import JailError
 from .install import (
     MAX_ASSET,
@@ -213,13 +213,13 @@ def cmd_update(args, client, console, svc=None, now=None):
         try:
             results[name] = update_app(name, args, client, console, svc, now)
         except github.RateLimited as e:
-            console.error(f"{name}: {e}")
+            report_failure(console, e, f"{name}: ")
             results[name] = "failed"
             for rest in names[i + 1:]:
                 results[rest] = "not checked (rate limited)"
             break
         except (Abort, github.GitHubError, JailError, manifest.ManifestError, OSError) as e:
-            console.error(f"{name}: {e}")
+            report_failure(console, e, f"{name}: ")
             results[name] = "failed"
     if len(names) > 1:
         console.out()

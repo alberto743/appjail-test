@@ -113,6 +113,11 @@ def staging_root():
     return data_dir() / "staging"
 
 
+def rescue_dir():
+    """Where a rollback that could not restore an app's original image or tree leaves it (never cleaned up by appjail)."""
+    return data_dir() / "rescue"
+
+
 def atomic_write(path, data, mode=0o666):
     """Replace `path` with `data` (str or bytes) through a temp file in the same directory.
     The file is created with `mode` (before the umask), so it is never readable wider than asked."""

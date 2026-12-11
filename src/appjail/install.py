@@ -6,6 +6,7 @@ the evidence tier, extracting and swapping a version in, and the report afterwar
 
 import os
 import re
+import time
 
 from . import (
     appimage,
@@ -144,25 +145,50 @@ def _swap_in(name, staged, stage, record, extract, fallback):
         os.replace(staged, dest)
         placed.append(dest)
         store.atomic_write(marks[0], record.sha256 + "\n")
-        snap = treecheck.snapshot(name)  # before the tree's digest; the caller hashed the image against record.sha256
+        snap = treecheck.snapshot(name)  # before the digests: a change made while they run is not recorded as verified
+        if snap is not None and store.sha256_file(dest) != record.sha256:
+            snap = None  # the image changed after the caller hashed it: no record, the next start checks in full
         store.atomic_write(marks[1], appimage.tree_digest(root) + "\n")
         treecheck.write(name, record.sha256, snap)
-        manifest.dump(store.manifest_path(name), record)
-    except BaseException:
-        if fresh:
-            store.remove_tree(app)
-        else:
-            for path in placed:
-                store.remove_tree(path) if path.is_dir() else path.unlink(missing_ok=True)
-            for original, backup in reversed(backups):
-                os.replace(backup, original)
-            for mark, text in zip(marks, old_marks, strict=True):
-                if text is not None:
-                    store.atomic_write(mark, text)
-                else:  # none before (a record from an older appjail): none of the new one either
-                    mark.unlink(missing_ok=True)
+        manifest.dump(store.manifest_path(name), record)  # the commit point: the manifest names the new image
+    except BaseException as failure:
+        _roll_back(failure, fresh, app, placed, backups, zip(marks, old_marks, strict=True))
         raise
     return entries, size
+
+
+def _keep(backup, keep):
+    store.make_private(keep.parent)
+    os.replace(backup, keep)
+
+
+def _roll_back(failure, fresh, app, placed, backups, marks):
+    """Undo a swap that failed: every step on its own, so that one that fails leaves the others done and the original
+    backups in the stage. What failed is added to `failure`, which the caller raises."""
+    def attempt(what, step, *args):
+        try:
+            step(*args)
+        except OSError as e:
+            failure.add_note(f"rollback: could not {what}: {e}")
+
+    if fresh:
+        attempt("remove the new app", store.remove_tree, app)
+        return
+    for path in placed:
+        attempt(f"remove {path.name}", lambda p: store.remove_tree(p) if p.is_dir() else p.unlink(missing_ok=True), path)
+    for original, backup in reversed(backups):
+        try:
+            os.replace(backup, original)
+        except OSError as e:  # the stage is removed after this: keep the original where it is not
+            keep = store.rescue_dir() / f"{original.parent.name}-{time.strftime('%Y%m%d-%H%M%S')}-{backup.name}"
+            failure.add_note(f"rollback: could not restore {original.name}: {e}")
+            attempt(f"keep the original {original.name}", _keep, backup, keep)
+            failure.add_note(f"the original {original.name} is kept in {keep}")
+    for mark, text in marks:
+        if text is not None:
+            attempt(f"restore {mark.name}", store.atomic_write, mark, text)
+        else:  # none before (a record from an older appjail): none of the new one either
+            attempt(f"remove {mark.name}", mark.unlink, True)
 
 
 def save_icon(name, console):
