@@ -260,7 +260,7 @@ def _audio_args(host_rt, rt, env, private=None, host_audio=True):
 
     private: (pipewire socket, pulse socket) of the app's own graph (audiojail.py), which is all it sees. Without it, the
     host's Pulse socket, unless host_audio is false. The host's PipeWire socket is never bound: PipeWire restricts only
-    clients it recognises as sandboxed (by a .flatpak-info in their root), so a jailed app on pipewire-0 would see and use
+    clients it recognizes as sandboxed (by a .flatpak-info in their root), so a jailed app on pipewire-0 would see and use
     every node, cameras and other apps' screen casts included. pipewire-pulse serves audio and nothing else, but cannot
     keep capture apart from playback.
     """

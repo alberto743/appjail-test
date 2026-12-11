@@ -428,7 +428,7 @@ GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TE
 
 def local_git_args(workdir, command):
     """No network: git on a local repository. Only workdir (at /work) is visible and writable; git's own config
-    is neutralised."""
+    is neutralized."""
     env = []
     for k, v in GIT_ENV.items():
         env += ["--setenv", k, v]

@@ -43,7 +43,7 @@ def cmd_portals(args, console, host_env=None):
         return
     console.out(f"This removes {name}'s access to {len(wanted)} document(s); the files themselves are not touched.")
     if not args.yes and not console.confirm("Revoke?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     try:
         portal.revoke_documents(app, host_env, wanted)
     except RunError as e:

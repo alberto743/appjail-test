@@ -50,7 +50,7 @@ def cmd_tools(args, console, download=jail.download):
     console.kv("Size", f"{human_size(tool.size)} ({tool.size} bytes)")
     console.kv("sha256", f"{tool.sha256} (pinned in appjail's source)")
     if not console.confirm("Download it in a network-only jail and keep it only if it matches?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     try:
         tools.install(args.tool, download)
     except tools.ToolError as e:
@@ -156,7 +156,7 @@ def cmd_remove(args, console):
         raise Abort(f"unknown app '{name}'")
     console.out(f"This deletes the manifest and the app's files, including its private home (its settings and data): {adir}")
     if not args.yes and not console.confirm(f"Remove {name}?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     with store.app_lock(name):
         store.refuse_if_running(name)
         revoke_portal_grants(name, mpath, console)
@@ -178,7 +178,7 @@ def cmd_reset(args, console):
     console.out(f"This deletes the app's private home (its settings and data): {home}")
     console.out("The app, its manifest, its permissions and its menu entry are kept; the next run starts with an empty home.")
     if not args.yes and not console.confirm(f"Reset {name}?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     with store.app_lock(name):
         store.refuse_if_running(name)
         store.remove_tree(home, strict=True)
@@ -297,7 +297,7 @@ def cmd_perms(args, console):
         console.warn(ENV_IN_CLEAR)
     warn_new_grants(console, p, new.permissions)
     if not args.yes and not console.confirm("Save these permissions?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     manifest.dump(store.manifest_path(name), new)
     history.record(f"permissions {name}")
     console.out("Saved. The pinned release is unchanged.")

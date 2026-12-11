@@ -306,7 +306,7 @@ def check_dir(entry):
     if path in ("/", "~/") or ".." in path.split("/"):
         raise ManifestError(f"dirs entry {entry!r}: path is too broad or contains '..'")
     if os.path.normpath(path) != path.rstrip("/"):
-        raise ManifestError(f"dirs entry {entry!r}: path is not normalised (no '.', empty or repeated components)")
+        raise ManifestError(f"dirs entry {entry!r}: path is not normalized (no '.', empty or repeated components)")
     reason = directory_reason(path.rstrip("/") or path, mode, ANY_USER)
     if reason:
         raise ManifestError(f"dirs entry {entry!r} is refused: {reason}")

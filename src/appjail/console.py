@@ -20,7 +20,7 @@ INDENTED_LABEL = 13  # label width of the indented blocks of update and desktop 
 
 
 def color_enabled(stream):
-    """Colour only on a terminal, and never when NO_COLOR is set or the terminal is dumb."""
+    """Color only on a terminal, and never when NO_COLOR is set or the terminal is dumb."""
     return (stream.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM", "") != "dumb")
 
 
@@ -44,13 +44,13 @@ def wrapped(text, hang=0, stream=None):
 def error_text(line):
     """`error: ` before a message, except for a plain cancellation, which is not an error."""
     line = textsafe.clean(line)
-    return line if line.startswith("cancelled") else "error: " + line
+    return line if line.startswith("canceled") else "error: " + line
 
 
 class Console:
     """Terminal I/O. Every line goes through textsafe, so callers cannot leak escapes.
 
-    Layout helpers (kv, item, note) are built on out(), so a console that replaces out() keeps working. Colour is
+    Layout helpers (kv, item, note) are built on out(), so a console that replaces out() keeps working. Color is
     added after cleaning, only for the fixed prefixes, never for text that came from outside.
     """
 
@@ -130,7 +130,7 @@ class Console:
             self.out(f"  {i}. {o}")
         answer = self.ask(f"{prompt} [1-{len(options)}, empty to cancel] ")
         if not answer:
-            raise Abort("cancelled")
+            raise Abort("canceled")
         if not answer.isdigit() or not 1 <= int(answer) <= len(options):
             raise Abort("invalid choice")
         return int(answer) - 1

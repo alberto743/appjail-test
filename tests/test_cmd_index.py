@@ -132,7 +132,7 @@ def test_api_failure_leaves_the_index_unchanged_and_does_not_fall_back_to_a_floa
 def test_declining_changes_nothing():
     update_db(BASE)
     console, status = update_db(cat(("x", "y", "github:p/q"), revision=C2), C2, answers=("n",))
-    assert status == 1 and "cancelled" in console.text
+    assert status == 1 and "canceled" in console.text
     assert indexstore.current(DB)["commit"] == C1 and indexstore.previous(DB) is None
 
 
@@ -263,7 +263,7 @@ def test_declining_the_new_source_registers_nothing(tmp_path):
     path.write_text(MINE)
     console = Script(["n"])
     assert cli.main(["index", "add", "mine", "--file", str(path)], console=console) == 1
-    assert "cancelled" in console.text and list(indexstore.sources()) == [DB] and not (indexstore.base() / "mine").exists()
+    assert "canceled" in console.text and list(indexstore.sources()) == [DB] and not (indexstore.base() / "mine").exists()
 
 
 def test_adding_the_same_name_twice_is_refused(tmp_path):

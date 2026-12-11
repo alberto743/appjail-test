@@ -25,7 +25,7 @@ test can find, with a list of the known exceptions that shrinks as they are fixe
 | **One commit point per change** | `install.swap_in` | a change to several files is decided by one write (one record, or the pointer last); a rollback restores each step on its own and re-raises the original error |
 | **Checks fail closed** | every policy check and every probe of the host | an unexpected error, a timeout or an unreadable answer means refuse (or ask), never allow |
 | **Display text is not data** | `textsafe.clean` | text shortened or filtered for display is never passed back to a command, compared or stored; keep the raw value and validate it first |
-| **Resolve before normalizing** | `grants`, `permargs`, `cmd_open` | `os.path.normpath` collapses `link/..` before the link is seen: resolve the path, never normalise one that will be bound or opened |
+| **Resolve before normalizing** | `grants`, `permargs`, `cmd_open` | `os.path.normpath` collapses `link/..` before the link is seen: resolve the path, never normalize one that will be bound or opened |
 | **Bounded waits, owned resources released** | `jail`, `wlproxy`, `relay` | every wait and every sleep has an upper bound; each error path closes the descriptors, processes and threads it took |
 | **Old saved state stays repairable** | `manifest.loads` | a value that a newer version refuses still loads, so that `perms` can remove it; launch refuses it |
 | **A guarantee names its exceptions** | `docs/understand/` | a sentence that promises something states its exceptions or links to the Limits section that does |
@@ -160,7 +160,7 @@ new helper jail follows the same pattern: a `*_args` builder that binds only wha
 - **Integration tests** start real jails and skip unless `APPJAIL_INTEGRATION=1`, which `tests/vm/test.sh` sets in the
   guest. Opt-in suites that download need `APPJAIL_E2E=1` or `APPJAIL_LIVE=1`.
 - **Checks that guard the documentation and the style**: `test_docs.py` (every command and option documented),
-  `test_lint.py` (ruff), `test_reuse.py` (licence headers), `test_assessment.py` (the compositor tables).
+  `test_lint.py` (ruff), `test_reuse.py` (license headers), `test_assessment.py` (the compositor tables).
 
 ## Recipes
 

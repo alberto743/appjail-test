@@ -18,7 +18,7 @@ Neither socket can be shared safely with a jailed app:
   and the sound of every other app, and it can ask the server to load modules: on PipeWire's Pulse server, null sinks,
   loopbacks, network listeners and named pipes at paths of its choosing; on PulseAudio itself, a module that loads a
   library from a path the client names, so the client's own code runs inside your audio server, outside any jail.
-- **PipeWire restricts only clients it recognises as sandboxed**, which means Flatpak. A jailed client on `pipewire-0`
+- **PipeWire restricts only clients it recognizes as sandboxed**, which means Flatpak. A jailed client on `pipewire-0`
   would see every node: your devices, your cameras, other apps' streams and screen casts. Marking a second socket as
   restricted does not help with WirePlumber's default rules, which still let such a client record and link to a camera.
 
