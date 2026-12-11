@@ -396,6 +396,15 @@ def test_corrupt_state_files_are_clean_errors():
         indexstore.current(DB)
 
 
+def test_removing_a_malformed_name_deletes_nothing_outside_the_index():
+    apps = indexstore.base().parent / "apps"
+    (apps / "app").mkdir(parents=True)
+    indexstore.base().mkdir(parents=True, exist_ok=True)
+    (indexstore.base() / "sources.json").write_text(json.dumps({"sources": {"../apps": {"kind": "url"}}}))
+    assert cli.main(["index", "remove", "../apps"], console=Script(["y"])) == 0
+    assert (apps / "app").is_dir() and indexstore.registered() == set()
+
+
 def test_a_malformed_source_disables_only_itself():
     good = {"kind": "url", "location": "https://x.org/a"}
     (indexstore.base()).mkdir(parents=True, exist_ok=True)
@@ -517,6 +526,7 @@ def test_an_older_layout_is_moved_and_an_interrupted_install_of_it_keeps_what_wa
     (directory / "previous.json").write_text(old)
     (directory / "current.json").write_text(new)  # never committed
     assert indexstore.load(DB, "previous") is None
+    assert indexstore.load(DB).revision == C1  # read before any move: the committed catalog, not current.json
     assert indexstore.install(DB, catalog.dumps(cat(("e", "f", "github:g/h"), revision="y")), NOW) is True
     assert indexstore.load(DB, "previous").revision == C1  # the committed catalog, not the uncommitted one
     assert not (directory / "current.json").exists() and not (directory / "previous.json").exists()

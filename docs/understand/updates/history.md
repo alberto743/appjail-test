@@ -21,7 +21,8 @@ behind appjail's back would make it trust other bytes without you knowing.
   written the app is still the previous version. The previous image and tree are kept aside until then and restored if
   anything fails, each step on its own, so one that fails does not stop the others. A previous image or tree that
   cannot be put back is moved to `~/.local/share/appjail/rescue/` instead of being deleted with the staging directory,
-  and the error names it. A new install that fails removes everything it created.
+  and the error names it; if even that move fails, the staging directory is kept and the error names the original in
+  it. A new install that fails removes everything it created.
 - **The history.** Every change appjail makes to its configuration (installing, updating, a new channel or tier, changed
   permissions, removing) is committed to a git repository in `~/.config/appjail`, by `git` running in a jail with no
   network that sees only that directory, with your git configuration and hooks ignored. Nothing is ever pushed.

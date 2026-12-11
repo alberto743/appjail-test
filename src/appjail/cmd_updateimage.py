@@ -227,7 +227,7 @@ def update_url(run):
 def download_and_decide(run, pending, where, expected):
     """A full download: of a new candidate, or of the waiting one to compare it with what was recorded."""
     m, console = run.m, run.console
-    comparing = bool(pending) and where != "new"
+    comparing = bool(pending)  # a waiting candidate is compared, even when the server now calls the file "new"
     if not console.confirm(f"Download {'the candidate' if comparing else 'the file'} from {urlsplit(m.target).hostname} "
                            "in a network-only jail" + (" to compare it with the one recorded during the quarantine?" if comparing else "?")):
         return "declined"
@@ -242,6 +242,7 @@ def download_and_decide(run, pending, where, expected):
             console.warn(DOWNGRADE)
             return "blocked"
         if comparing and pending["sha256"] == digest:
+            updater.refresh_pending_validators(run.name, digest, info["etag"], info["last_modified"])
             due = updater.quarantine_ends(updater.parse_stamp(pending["first_seen"]), run.args.quarantine)
             if run.now < due:  # --verify confirms the candidate; it does not shorten its quarantine
                 return report_waiting(console, pending, due, "the download matches the recorded candidate")

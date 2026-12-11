@@ -169,12 +169,26 @@ def new_staging_dir(prefix=""):
 
 @contextlib.contextmanager
 def staging(prefix=""):
-    """A new staging directory, removed with all it holds when the block ends."""
+    """A new staging directory, removed with all it holds when the block ends, unless keep_stage marked it."""
     stage = new_staging_dir(prefix)
     try:
         yield stage
     finally:
-        remove_tree(stage)
+        if not (stage / KEEP_STAGE).exists():
+            remove_tree(stage)
+
+
+KEEP_STAGE = ".appjail-keep"
+
+
+def keep_stage(stage):
+    """Mark `stage` to outlive its block: it holds what could be saved nowhere else (a rollback's original). False when
+    even the mark cannot be written."""
+    try:
+        (stage / KEEP_STAGE).touch()
+        return True
+    except OSError:
+        return False
 
 
 def _open_up(path):

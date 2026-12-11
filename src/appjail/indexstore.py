@@ -156,6 +156,10 @@ def _unregister(name):
         raise IndexProblem(f"unknown index source '{name}'")
     del raw[name]  # a malformed entry included: removing it is how it is fixed
     _save_registry(raw)
+    try:
+        check_name(name)
+    except IndexProblem:
+        return  # a malformed name ("../apps") never had a directory of its own: nothing to delete outside the index
     shutil.rmtree(base() / name, ignore_errors=True)
 
 
@@ -246,13 +250,18 @@ def load(name, which="current"):
         entry = _state(name)[which]
         if entry is None:
             return None
-        for path in (_path(name, entry), base() / name / f"{which}.json"):  # the second: an older appjail's layout
+        # then an older appjail's layout, until the next change moves it: only a file whose content the state names
+        # (an interrupted older install left an uncommitted current.json)
+        legacy = [base() / name / f"{w}.json" for w in LEGACY]
+        for path in (_path(name, entry), *legacy):
             try:
                 text = path.read_text(encoding="utf-8")
             except FileNotFoundError:
                 continue
             except OSError as e:
                 raise IndexProblem(f"cannot read {path}: {e}") from e
+            if path in legacy and hashlib.sha256(text.encode("utf-8")).hexdigest() != entry["sha256"]:
+                continue
             return catalog.parse(text)
     raise IndexProblem(f"the {which} catalog of index source '{name}' is missing; "
                        f"`appjail index update {name}` fetches it again")

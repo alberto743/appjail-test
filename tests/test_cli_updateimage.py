@@ -139,6 +139,18 @@ def test_verify_downloads_again_and_compares(h):
     assert server.downloads == 2 and "updated app" in c.text
 
 
+def test_a_waiting_candidate_under_a_new_etag_keeps_its_clock(h):
+    server = candidate(h)
+    run(h, server)
+    server.etag = '"e3"'  # the same candidate, served under a new strong ETag
+    code, c = run(h, server, now=T0 + timedelta(days=3), answers=("y",))
+    assert code == 0 and server.downloads == 2 and "matches the recorded candidate" in c.text
+    pending = updater.load_pending("app")
+    assert pending["first_seen"] == "2026-10-17T00:00:00Z" and pending["etag"] == '"e3"'
+    run(h, server, now=T0 + timedelta(days=4))
+    assert server.downloads == 2  # the new validators answer the next check cheaply
+
+
 def test_verify_does_not_shorten_the_quarantine(h):
     server = candidate(h)
     run(h, server)
