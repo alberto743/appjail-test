@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alberto P
 # SPDX-License-Identifier: MPL-2.0
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -140,6 +141,22 @@ def test_same_catalog_is_reported_without_prompting():
     update_db(BASE)
     console, status = update_db(BASE, C2, answers=())
     assert status == 0 and "already up to date" in console.text and "Accept" not in console.text
+    assert indexstore.current(DB)["commit"] == C2 and indexstore.previous(DB) is None  # where it now is, nothing else
+
+
+def test_a_catalog_changed_by_another_command_during_the_review_is_not_installed(monkeypatch):
+    update_db(BASE)
+    other = cat(("x", "y", "github:p/q"), revision="other")
+    confirm = Script.confirm
+
+    def meanwhile(self, prompt, default=False):  # another appjail installs a catalog while this one waits
+        indexstore.install(DB, catalog.dumps(other), NOW)
+        return confirm(self, prompt, default)
+
+    monkeypatch.setattr(Script, "confirm", meanwhile)
+    console, status = update_db(cat(("z", "w", "github:r/s"), revision=C2), C2)
+    assert status == 1 and "changed by another appjail command" in console.text
+    assert indexstore.current(DB)["revision"] == "other"
 
 
 def test_owner_change_is_a_loud_warning_and_the_old_catalog_is_kept_for_rollback():
@@ -366,8 +383,10 @@ def test_install_keeps_two_catalogs_and_ignores_an_identical_one():
     indexstore.install(DB, catalog.dumps(cat(("e", "f", "github:g/h"), revision="y")), NOW)
     assert (indexstore.current(DB)["revision"], indexstore.previous(DB)["revision"]) == ("y", "x")
     assert indexstore.current(DB)["updated"] == "2026-10-22T00:00:00Z"
-    assert sorted(p.name for p in (indexstore.base() / DB).iterdir()) == ["current.json", "previous.json", "state.json"]
-    assert oct((indexstore.base() / DB / "current.json").stat().st_mode & 0o777) == "0o600"
+    names = {f"{indexstore.current(DB)['sha256']}.json", f"{indexstore.previous(DB)['sha256']}.json", "state.json"}
+    assert {p.name for p in (indexstore.base() / DB).iterdir()} == names  # the catalog before them was removed
+    path = indexstore.base() / DB / f"{indexstore.current(DB)['sha256']}.json"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
 
 
 def test_corrupt_state_files_are_clean_errors():
@@ -375,12 +394,57 @@ def test_corrupt_state_files_are_clean_errors():
     (indexstore.base() / DB / "state.json").write_text("{")
     with pytest.raises(IndexProblem, match="cannot read the state"):
         indexstore.current(DB)
-    (indexstore.base() / "sources.json").write_text('{"sources": {"x": {"kind": "url"}}}')
-    with pytest.raises(IndexProblem, match="malformed"):
-        indexstore.sources()
-    (indexstore.base() / "sources.json").write_text(json.dumps({"sources": {DB: {"kind": "url", "location": "https://x.org/a"}}}))
-    with pytest.raises(IndexProblem, match="malformed"):
-        indexstore.sources()
+
+
+def test_a_malformed_source_disables_only_itself():
+    good = {"kind": "url", "location": "https://x.org/a"}
+    (indexstore.base()).mkdir(parents=True, exist_ok=True)
+    (indexstore.base() / "sources.json").write_text(json.dumps({"sources": {"x": {"kind": "url"}, "good": good}}))
+    assert list(indexstore.sources()) == [DB, "good"]
+    assert indexstore.problems() == [("the registered index source 'x' is malformed and is skipped "
+                                      "(`appjail index remove` drops it)")]
+    console = Script()
+    assert cli.main(["index", "status"], console=console) == 0 and "'x' is malformed" in console.text
+    assert cli.main(["index", "remove", "x"], console=Script(["y"])) == 0
+    assert indexstore.registered() == {"good"} and indexstore.problems() == []
+
+
+def test_an_unreadable_registry_leaves_the_built_in_and_is_never_overwritten():
+    (indexstore.base()).mkdir(parents=True, exist_ok=True)
+    (indexstore.base() / "sources.json").write_text("{")
+    assert list(indexstore.sources()) == [DB] and "cannot read the registered index sources" in indexstore.problems()[0]
+    with pytest.raises(IndexProblem, match="cannot read"):
+        indexstore.register(indexstore.Source("new", "url", "https://x.org/a"))
+    assert (indexstore.base() / "sources.json").read_text() == "{"
+
+
+def test_a_source_added_under_the_built_ins_name_before_it_was_one_is_renamed_with_its_catalog():
+    mine = catalog.dumps(cat(("a", "b", "github:c/d"), revision="mine"))
+    indexstore.install(DB, mine, NOW)  # what an appjail before 0.3 stored for a source the user named appjail-db
+    spec = {"kind": "url", "location": "https://x.org/a"}
+    (indexstore.base() / "sources.json").write_text(json.dumps({"sources": {DB: spec}}))
+    assert "before that became the built-in's name" in indexstore.problems()[0]
+    assert indexstore.sweep() == [(f"the index source you added as '{DB}' is now '{DB}-old': '{DB}' is the built-in "
+                                   "source's name")]
+    assert indexstore.get(f"{DB}-old").location == spec["location"] and indexstore.load(f"{DB}-old").revision == "mine"
+    assert indexstore.current(DB) is None and indexstore.problems() == []
+
+
+@pytest.mark.parametrize("name", ["sources.json", "x.json"])
+def test_a_source_name_cannot_take_a_file_name_of_the_index(name):
+    with pytest.raises(IndexProblem, match="not ending in .json"):
+        indexstore.check_name(name)
+
+
+def test_changes_to_the_index_wait_for_each_other(monkeypatch):
+    from appjail import store
+    monkeypatch.setattr(store, "LOCK_TIMEOUT", 0.1)
+    with store.index_lock():
+        with pytest.raises(store.StoreBusy, match="working on the index"):
+            indexstore.register(indexstore.Source("new", "url", "https://x.org/a"))
+        with pytest.raises(store.StoreBusy):
+            indexstore.install(DB, catalog.dumps(BASE), NOW)
+    assert indexstore.registered() == set() and indexstore.current(DB) is None
 
 
 def test_search_ranking_limit_and_errors():
@@ -409,23 +473,53 @@ def test_search_covers_the_previous_catalog_only_after_a_rollback():
 # -- crash safety ---------------------------------------------------------------------------------
 
 
-def test_a_crash_while_installing_leaves_a_readable_catalog_that_the_next_install_heals(monkeypatch):
-    first, second = catalog.dumps(BASE), catalog.dumps(cat(("a", "b", "github:c/d"), revision="x"))
-    indexstore.install(DB, first, NOW)
+def crash_on_state(monkeypatch):
     real_write = indexstore._write
 
-    def crash_on_state(path, text):
+    def write(path, text):
         if path.name == "state.json":
             raise OSError("power cut")
         real_write(path, text)
 
-    monkeypatch.setattr(indexstore, "_write", crash_on_state)
+    monkeypatch.setattr(indexstore, "_write", write)
+    return real_write
+
+
+def test_a_crash_while_installing_leaves_the_index_as_it_was(monkeypatch):
+    first, second = catalog.dumps(BASE), catalog.dumps(cat(("a", "b", "github:c/d"), revision="x"))
+    indexstore.install(DB, first, NOW)
+    real_write = crash_on_state(monkeypatch)
     with pytest.raises(OSError):
         indexstore.install(DB, second, NOW)
     monkeypatch.setattr(indexstore, "_write", real_write)
-    assert indexstore.load(DB).revision == "x"  # current.json is the new one and parses
-    assert indexstore.install(DB, second, NOW) is True  # the stale state does not hide it
-    assert indexstore.current(DB)["revision"] == "x" and indexstore.load(DB, "previous").revision == "x"
+    assert indexstore.load(DB).revision == C1 and indexstore.previous(DB) is None  # the state is the commit point
+    assert indexstore.install(DB, second, NOW) is True
+    assert indexstore.current(DB)["revision"] == "x" and indexstore.load(DB, "previous").revision == C1
+
+
+def test_a_crash_while_rolling_back_leaves_both_catalogs(monkeypatch):
+    indexstore.install(DB, catalog.dumps(BASE), NOW)
+    indexstore.install(DB, catalog.dumps(cat(("a", "b", "github:c/d"), revision="x")), NOW)
+    crash_on_state(monkeypatch)
+    with pytest.raises(OSError):
+        indexstore.rollback(DB)
+    assert indexstore.load(DB).revision == "x" and indexstore.load(DB, "previous").revision == C1
+
+
+def test_an_older_layout_is_moved_and_an_interrupted_install_of_it_keeps_what_was_committed():
+    # an older appjail wrote previous.json (a copy of current), then current.json, then the state: cut before the state
+    old, new = catalog.dumps(BASE), catalog.dumps(cat(("a", "b", "github:c/d"), revision="x"))
+    sha = hashlib.sha256
+    directory = indexstore.base() / DB
+    directory.mkdir(parents=True)
+    entry = {"sha256": sha(old.encode()).hexdigest(), "revision": C1, "updated": "2026-10-01T00:00:00Z"}
+    (directory / "state.json").write_text(json.dumps({"current": entry, "previous": None}))
+    (directory / "previous.json").write_text(old)
+    (directory / "current.json").write_text(new)  # never committed
+    assert indexstore.load(DB, "previous") is None
+    assert indexstore.install(DB, catalog.dumps(cat(("e", "f", "github:g/h"), revision="y")), NOW) is True
+    assert indexstore.load(DB, "previous").revision == C1  # the committed catalog, not the uncommitted one
+    assert not (directory / "current.json").exists() and not (directory / "previous.json").exists()
 
 
 def test_state_without_its_fields_is_a_clean_error():
