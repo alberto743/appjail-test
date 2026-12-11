@@ -34,6 +34,8 @@ def verdict(command):
 ALLOWED = [
     "git status",
     "git log --oneline -5 -- src/appjail/gui/app.py",
+    "git log --oneline \\\n  -5 -- src",  # a backslash-newline continues the command
+    "O=--oneline; git log \"$O\" -1",  # an expansion the hook reads, to an option it allows
     "git -C /work/appjail diff --stat",
     "git config core.hooksPath",
     "git config --get user.name",
@@ -131,6 +133,8 @@ ALLOWED = [
 ]
 
 ASKED = [
+    "git log \"$UNKNOWN\" -1",  # it may expand to an option
+    "tar tf \"$UNKNOWN\"",  # it may name an archive on another host
     "tests/vm/new.sh",  # not tracked, or changed since HEAD
     "GUEST=ubuntu tests/vm/new.sh",
     "timeout 5 tests/vm/new.sh",
@@ -348,11 +352,14 @@ DENIED = [
     "curl https://example.org",
     "echo 'unbalanced",
     "cat <<EOF\n$(id)\nEOF",
+    "cat <<EOF\n'$(id)\nEOF",  # in a body a quote is text: the substitution runs
     "cat <<EOF\nnever closed",
+    "echo x \\\n> /etc/x",  # one command across the line: its redirection is checked
     # options as getopt reads them: abbreviated, attached, in a cluster
     "sort --out=o9 in.txt",
     "sort -no out in.txt",
     "uniq in.txt /home/user/.bashrc",
+    f"uniq -cf 1 {SP}/in.txt /home/user/.bashrc",  # -f in a cluster takes 1: the second operand is written
     "tree -Co o10 t",
     "rg --hostname-bin=./hb.sh x in.txt",
     "rg --pre=./x.sh x",
@@ -363,6 +370,7 @@ DENIED = [
     "git rebase -ixid HEAD~1",
     "git log --output=/etc/x",
     "git log --outp=x",
+    "O=--output=/etc/x; git log \"$O\" -1",  # an option by expansion
     "git grep -Ovim x",
     "git -ccore.pager=id log",
     "git clone -u id url",
@@ -372,6 +380,7 @@ DENIED = [
     "tar xf x.tar --directory=/etc",
     "tar xf x.tar --dir /etc",
     "tar tf host:x.tar",
+    "A=host:x.tar; tar tf \"$A\"",
     f"cp -a {SP}/vm tests/",  # a recursive copy merges into tests/vm
     f"cp -r {SP}/x tests",
     "cd tests && \"$(vm/other.sh)\"",  # an untracked script named by a substitution's output: a command by expansion
@@ -481,6 +490,20 @@ def test_a_link_before_dotdot_is_followed(monkeypatch):
             assert result and result[0] == "deny"
         finally:
             shutil.rmtree(scratch.parents[2])
+
+
+@pytest.mark.parametrize(("args", "physical"), [
+    (["-P", "d"], True), (["-L", "d"], False), (["-P", "-L", "d"], False), (["-L", "-P", "d"], True),
+    (["-PL", "d"], False), (["-LP", "d"], True), (["--", "d"], False)])
+def test_cd_follows_the_last_of_l_and_p(args, physical):
+    seen = []
+
+    class Ctx:
+        def set_cwd(self, path, physical):
+            seen.append((path, physical))
+
+    guard._cd(args, Ctx())
+    assert seen == [("d", physical)]
 
 
 def test_a_failed_comparison_with_head_is_not_a_clean_script(monkeypatch):

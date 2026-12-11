@@ -303,5 +303,30 @@
     "status": "fixed",
     "ref": "3f58961",
     "note": "errors= must be a literal handler other than strict"
+  },
+  "PR42:1": {
+    "status": "fixed",
+    "ref": "the commit 'Read commands in the host guard as Bash expands them'",
+    "note": "a value letter in a uniq cluster takes its value"
+  },
+  "PR42:2": {
+    "status": "fixed",
+    "ref": "the commit 'Read commands in the host guard as Bash expands them'",
+    "note": "the last of cd -L and -P wins"
+  },
+  "PR42:3": {
+    "status": "fixed",
+    "ref": "the commit 'Read commands in the host guard as Bash expands them'",
+    "note": "tar arguments are checked expanded; an unreadable one asks"
+  },
+  "PR42:4": {
+    "status": "fixed",
+    "ref": "the commit 'Read commands in the host guard as Bash expands them'",
+    "note": "git arguments are checked expanded; an unreadable one asks"
+  },
+  "PR42:5": {
+    "status": "fixed",
+    "ref": "the commit 'Read commands in the host guard as Bash expands them'",
+    "note": "quotes in an expanding heredoc body are text"
   }
 }
