@@ -151,7 +151,9 @@ reused by another file.
   an app can keep state there between runs, as any app does.
 - Silent disk corruption of the stored AppImage or the extracted tree is seen at the next full check (at most 30 days
   later), not at the next start, since a start compares only metadata. On a filesystem without a real change time (FAT,
-  some network filesystems) the comparison is weaker.
+  some network filesystems) the comparison is weaker. A process of your user outside any jail that holds a file of the
+  tree mapped writable may change it without a new change time; that too waits for the next full check
+  ([decision](../../decisions/isolation/tree-check.md)).
 
 ## References
 
