@@ -182,8 +182,14 @@ def _roll_back(failure, fresh, app, placed, backups, marks):
         except OSError as e:  # the stage is removed after this: keep the original where it is not
             keep = store.rescue_dir() / f"{original.parent.name}-{time.strftime('%Y%m%d-%H%M%S')}-{backup.name}"
             failure.add_note(f"rollback: could not restore {original.name}: {e}")
-            attempt(f"keep the original {original.name}", _keep, backup, keep)
-            failure.add_note(f"the original {original.name} is kept in {keep}")
+            try:
+                _keep(backup, keep)
+                failure.add_note(f"the original {original.name} is kept in {keep}")
+            except OSError as e2:  # it stays in the stage, which is then kept too
+                kept = store.keep_stage(backup.parent)
+                failure.add_note(f"rollback: could not move the original {original.name} to {keep.parent}: {e2}; "
+                                 + (f"it is left in {backup}, which appjail does not delete" if kept else
+                                    "the original is lost"))
     for mark, text in marks:
         if text is not None:
             attempt(f"restore {mark.name}", store.atomic_write, mark, text)

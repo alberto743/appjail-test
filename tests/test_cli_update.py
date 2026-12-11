@@ -178,6 +178,25 @@ def test_a_restore_that_fails_keeps_the_original_and_finishes_the_rest(h, monkey
     assert manifest.load(path).sha256 == SHA
 
 
+def test_an_original_that_cannot_reach_rescue_keeps_its_stage(h, monkeypatch):
+    path = installed(h)
+    monkeypatch.setattr(manifest, "dump", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    replace = os.replace
+
+    def flaky(src, dst):
+        if Path(src).name == "old-root":  # neither back into place nor into rescue/
+            raise OSError("I/O error")
+        return replace(src, dst)
+
+    monkeypatch.setattr(install.os, "replace", flaky)
+    code, c = update(h, FakeClient(release_=release2()), days=0)
+    assert code == 1 and "could not move the original root" in c.text and "which appjail does not delete" in c.text
+    assert "is kept in" not in c.text  # no claim about a rescue copy that does not exist
+    kept = [p for p in store.staging_root().iterdir() if (p / "old-root" / "AppRun").exists()]
+    assert len(kept) == 1 and (kept[0] / store.KEEP_STAGE).exists()
+    assert manifest.load(path).sha256 == SHA
+
+
 def test_an_image_changed_after_its_hash_is_not_recorded_as_verified(h, monkeypatch):
     installed(h)
     snapshot = treecheck.snapshot
@@ -641,6 +660,24 @@ def test_a_new_pattern_without_digests_is_not_taken_for_the_installed_asset(h):
     code, c = update(h, FakeClient(release_=rel), days=0, answers=("y", "y"),
                       extra=("--pattern", "App-1.0-aarch64.AppImage"))
     assert code == 0 and manifest.load(path).sha256 == NEW_SHA, c.text
+
+
+def test_a_reselected_asset_stays_a_candidate_across_its_quarantine(h):
+    # the pattern is saved on the first run; the runs after it must still tell the new asset from the installed one
+    path = installed(h, client=FakeClient(release_=release(asset(sha=""))))
+    rel = release(asset(sha=""), asset(name="App-1.0-aarch64.AppImage", sha="", size=len(NEW_IMAGE)))
+    code, c = update(h, FakeClient(release_=rel), answers=("y",), extra=("--pattern", "App-1.0-aarch64.AppImage"))
+    assert code == 0 and "can be installed from" in c.text
+    code, c = update(h, FakeClient(release_=rel), answers=("y", "y"), now=T0 + timedelta(days=7))
+    assert code == 0 and "up to date" not in c.text and manifest.load(path).sha256 == NEW_SHA
+
+
+def test_a_new_pattern_does_not_install_an_older_release(h):
+    path = installed(h, client=FakeClient(release_=release2(sha="")), download=h.download(NEW_IMAGE))  # v2.0 installed
+    old = release(asset(sha=""), asset(name="App-1.0-aarch64.AppImage", sha=""))  # v1.0, published earlier
+    _code, c = update(h, FakeClient(release_=old), days=0, answers=("y", "y"),
+                      extra=("--pattern", "App-1.0-aarch64.AppImage"))
+    assert "is older than the installed one" in c.text and manifest.load(path).version == "v2.0"
 
 
 def test_a_new_pattern_without_digests_that_selects_the_same_bytes_is_current(h):

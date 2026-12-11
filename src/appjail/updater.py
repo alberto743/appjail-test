@@ -142,6 +142,17 @@ def record_url_candidate(name, tag, now, digest, fingerprint, etag=None, last_mo
     _write_pending(name, data)
 
 
+def refresh_pending_validators(name, digest, etag=None, last_modified=None):
+    """The waiting `url:` candidate `digest` was downloaded again and is the same file under new validators: keep its
+    clock, record the validators so the next check can ask the server cheaply again."""
+    prev = load_pending(name)
+    if not prev or prev.get("sha256") != digest:
+        return
+    data = {k: v for k, v in prev.items() if k not in ("etag", "last_modified")}
+    data |= {k: v for k, v in (("etag", etag), ("last_modified", last_modified)) if v}
+    _write_pending(name, data)
+
+
 def clear_pending(name):
     pending_path(name).unlink(missing_ok=True)
     image = pending_image(name)
