@@ -140,7 +140,7 @@ installed while the app runs: that app is reported as failed, and a candidate in
 | `--quarantine DAYS` | days a new release must wait after it was first seen (default 7; 0 = none) |
 | `--file PATH` | an app installed from a file: replace it with this AppImage (needs `APP`) |
 | `--sha256 HEX` | URL and file apps: the publisher's hash for the new content, which keeps or earns tier 4 (needs `APP`) |
-| `--verify` | URL apps: at the end of the quarantine, download the file again and compare it with the candidate |
+| `--verify` | URL apps: download the file again and compare it with the candidate; the candidate is still installed only at the end of its quarantine |
 | `--pattern GLOB` | GitHub apps: the file-name pattern that selects the release asset from now on; saved once it selects a file of the latest release (needs `APP`) |
 | `--allow-private-redirects` | URL apps: also follow redirects to private network addresses, for this run (needs `APP`) |
 
