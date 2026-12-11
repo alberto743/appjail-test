@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 """The link relay under load and at its edges: agreement of its two checks, concurrent writers, a flood, a dead relay,
-a killed launcher, racing launches, and the relay combined with `linger` in a real jail. The basic behaviour is in
+a killed launcher, racing launches, and the relay combined with `linger` in a real jail. The basic behavior is in
 test_relay.py."""
 
 import argparse

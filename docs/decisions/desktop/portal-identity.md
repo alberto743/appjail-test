@@ -5,7 +5,7 @@
 **Context.** XDG desktop portals let a sandboxed app open a file chooser, send a notification or request the camera
 through dialogs the app does not control. xdg-desktop-portal identifies the caller by its sandbox: it reads
 `/.flatpak-info` in the root of the calling process and a `bwrapinfo.json` in the runtime directory. Besides Flatpak it
-understands only Snap and Linyaps. A client it does not recognise is treated as a host application, with nothing to
+understands only Snap and Linyaps. A client it does not recognize is treated as a host application, with nothing to
 restrict.
 
 **Options.** Use `org.freedesktop.host.portal.Registry`, which lets an app claim any application id that has a

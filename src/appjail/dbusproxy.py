@@ -202,7 +202,7 @@ _ADDRESS = re.compile(r'^\s*string "(unix:path=[^"\\]*)"\s*$', re.MULTILINE)
 def a11y_bus(host_env, timeout=5.0):
     """Path of the accessibility bus socket: AT_SPI_BUS_ADDRESS when the user's session has it, else what the session bus
     answers to `org.a11y.Bus.GetAddress` (which starts the bus when it is not running), asked outside any jail.
-    Only `unix:path=` addresses are accepted. Raises RunError when there is none: the grant cannot be honoured."""
+    Only `unix:path=` addresses are accepted. Raises RunError when there is none: the grant cannot be honored."""
     address = host_env.get("AT_SPI_BUS_ADDRESS", "")
     if not address:
         session = host_bus(host_env)

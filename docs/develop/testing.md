@@ -39,7 +39,7 @@ build: read the current build number in the release's `Cloud/x86_64/images/` dir
 names in `guest.sh`, and rebuild with `create.sh --force`. A new Fedora release, as opposed to a new build, is reported
 by the monthly `check-platforms.yml` ([CI and release](ci-release.md)).
 
-## The scripts (`tests/vm/`, all honour `GUEST`)
+## The scripts (`tests/vm/`, all honor `GUEST`)
 
 1. `create.sh` downloads the cloud image (verified against the distribution's checksums), creates the overlay disk, the
    ssh key and the cloud-init seed. `--force` rebuilds the overlay and the seed.
@@ -194,7 +194,7 @@ tests/vm/fetch.sh shots /tmp/shots SOMEWHERE
 it is unpacked on the host: each file is read with `cat` over ssh into a name the script checked (no path, no link), in
 a directory that exists, and replaces the old file only when it was read whole and starts like a PNG (or a zip).
 
-The window's own images (theme, logo, stand-ins) are stored in `src/appjail/gui/drawn.zip`. After changing a colour, a
+The window's own images (theme, logo, stand-ins) are stored in `src/appjail/gui/drawn.zip`. After changing a color, a
 shape or a size, draw them again in the guest and copy the archive out; `tests/test_gui_drawn.py` fails until then:
 
 ```sh
@@ -279,7 +279,7 @@ All tests are plain pytest. Shared fixtures are in `tests/conftest.py`, shared h
 module never imports from another. `tests/test_lint.py` runs `ruff`, `tests/test_reuse.py` runs `reuse lint`. More on
 fixtures and the `Services` seam: [Reading the source](source-tour.md#testing-a-change).
 
-## Known behaviour on the CI runner
+## Known behavior on the CI runner
 
 - On the runner's Xwayland 24.1, a bare Xwayland crashes on ImageMagick's `display` under headless weston, with no jail
   involved; the X11 end-to-end test skips on that signature (the "Caught signal 11" message, or the client's "X

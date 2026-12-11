@@ -134,7 +134,7 @@ def review_and_install(source, text, console, now=None, commit=""):
     else:
         console.out("There is no previous catalog to compare with.")
     if not console.confirm(f"Accept this catalog as the current one for '{source.name}'?"):
-        raise Abort("cancelled; the index is unchanged")
+        raise Abort("canceled; the index is unchanged")
     indexstore.install(source.name, text, now, digest, new, commit)
     return "updated"
 
@@ -210,7 +210,7 @@ def review_and_install_new(source, text, console, now):
     sample = [a.name for a in new.apps[:10]]
     console.out("  e.g. " + ", ".join(sample) + (", …" if len(new.apps) > 10 else ""))
     if not console.confirm(f"Add '{source.name}' as an index source?"):
-        raise Abort("cancelled; nothing was added")
+        raise Abort("canceled; nothing was added")
     indexstore.register(source)
     try:
         indexstore.install(source.name, text, now)
@@ -223,7 +223,7 @@ def review_and_install_new(source, text, console, now):
 def cmd_index_remove(args, console):
     indexstore.get(args.name)
     if not console.confirm(f"Remove index source '{args.name}' and its catalogs?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     indexstore.unregister(args.name)
     console.out(f"Removed index source '{args.name}'.")
 

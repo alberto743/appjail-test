@@ -69,7 +69,7 @@ def cmd_add_file(args, console, svc=None, now=None):
     show_env(console, env)
     fallback = ask_extractor(console, svc.extract_ok)
     if not console.confirm(f"Copy {real.name} into appjail's store as '{name}'?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
 
     with store.staging() as stage:
         staged = stage / "download.AppImage"
@@ -122,7 +122,7 @@ def cmd_add_url(args, console, svc=None, now=None):
     show_env(console, env)
     fallback = ask_extractor(console, svc.extract_ok)
     if not console.confirm(f"Download {urlsplit(url).hostname} in a network-only jail?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
 
     with store.staging() as stage:
         try:

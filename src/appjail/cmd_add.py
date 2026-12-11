@@ -97,7 +97,7 @@ def cmd_add(args, client, console, svc=None, now=None):
     info = client.repo_info(args.source)
     show_review(console, info, now)
     if info.renamed and not console.confirm(f"Continue with {info.full_name}?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     source = info.full_name
 
     release, asset = choose_release_asset(client, console, source, args)
@@ -108,7 +108,7 @@ def cmd_add(args, client, console, svc=None, now=None):
     fallback = ask_extractor(console, svc.extract_ok)
 
     if not console.confirm(f"Download {asset.name} from github.com in a network-only jail?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
 
     with store.staging() as stage:
         console.out(f"Downloading {asset.name} ...")

@@ -468,8 +468,8 @@ def test_url_source_needs_a_fingerprint():
 
 
 @pytest.mark.parametrize("entry", ["~/./.ssh", "~//.ssh", "/srv/./data", "/srv//data:rw"])
-def test_dirs_entries_must_be_normalised(entry):
-    with pytest.raises(manifest.ManifestError, match="not normalised"):
+def test_dirs_entries_must_be_normalized(entry):
+    with pytest.raises(manifest.ManifestError, match="not normalized"):
         grants.check_dir(entry)
 
 

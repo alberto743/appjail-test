@@ -158,7 +158,7 @@ def test_extraction_failure_leaves_nothing(h):
 
 
 def test_declined_downloads_nothing(h):
-    with pytest.raises(Abort, match="cancelled"):
+    with pytest.raises(Abort, match="canceled"):
         h.add(answers=("n",))
     assert h.downloads == []
     assert not store.staging_root().exists()
@@ -205,7 +205,7 @@ def test_renamed_repo_requires_confirmation_and_pins_canonical_name(h):
     console = h.add(client=FakeClient(info_=renamed), answers=("y", "y"))
     assert manifest.load(store.manifest_path("app")).source == "github:new/App"
     assert "renamed or transferred" in console.text
-    with pytest.raises(Abort, match="cancelled"):
+    with pytest.raises(Abort, match="canceled"):
         h.add(client=FakeClient(info_=renamed), answers=("n",), extra=["--name", "other"])
     assert not store.manifest_path("other").exists()
 
@@ -230,7 +230,7 @@ def test_missing_unsquashfs_needs_consent_for_runtime_fallback(h):
 # -- console and naming ------------------------------------------------------------------
 
 
-def test_terminal_escapes_in_api_text_are_neutralised():
+def test_terminal_escapes_in_api_text_are_neutralized():
     out = []
     console = cli.Console()
     with mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(a))):
