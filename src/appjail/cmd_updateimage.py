@@ -18,6 +18,7 @@ from . import history, manifest, store, updater
 from .cmd_addimage import private_redirects
 from .console import INDENTED_LABEL, Abort, human_size
 from .errors import JailError
+from .fetcher import strong_etag
 from .imagesrc import (
     DEFAULT_MAX_MIB,
     check_appimage,
@@ -140,6 +141,9 @@ def probe(run, pending):
         return which, res
     if res["status"] == "no-range":
         return "unknown", res
+    was, is_now = strong_etag(etag), strong_etag(res.get("etag"))
+    if was and is_now and was != is_now:  # the server says it is another file: samples that match do not outweigh that
+        return "new", res
     now = (res["size"], res["chunks"])
     if now == (m.fingerprint.size, m.fingerprint.chunks):
         return "installed", res

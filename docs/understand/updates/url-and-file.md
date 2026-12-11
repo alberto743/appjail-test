@@ -22,8 +22,9 @@ home that `remove` and `add` would delete.
   bytes with the stored validators (`304` means unchanged, and the response also gives the size); then range requests
   for fixed windows (the filesystem's superblock, the middle and the end, about 130 KB), hashed together and compared,
   with the size, to the fingerprint recorded at install. The first window alone would be useless, since every AppImage
-  with the same runtime begins alike. Any difference, or a server without range support, means one full download in
-  the jail, after asking.
+  with the same runtime begins alike. The windows are tied to the file of the first answer (`If-Range`), so a file
+  replaced in the middle of the check is not sampled half old, half new. Any difference, a new strong `ETag`, or a
+  server without range support, means one full download in the jail, after asking.
 - **A changed file is a candidate**, keyed by its hash, and goes through the quarantine. It is kept on disk meanwhile;
   at the end, a conditional request confirms the server still serves it, and the stored copy is installed without a
   second download. `--verify` forces a full download and comparison; it does not end the quarantine sooner.

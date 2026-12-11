@@ -67,15 +67,24 @@ def test_unchanged_url_is_a_304_and_downloads_nothing(h):
     assert server.downloads == 0 and server.checks == [('"e1"', "Tue, 20 Oct 2026 08:00:00 GMT")]
 
 
-def test_same_content_with_new_validators_is_up_to_date_and_refreshes_them(h):
+def test_a_new_strong_etag_is_checked_by_a_full_download_before_it_is_trusted(h):
+    # the server says it serves another file; samples that match are not enough to call it the same one
     server = UrlServer()
     install_url(h, server)
     server.etag = '"e2"'
     _code, c = run(h, server)
-    assert "up to date" in c.text and server.downloads == 0
+    assert "up to date (same content as the installed file)" in c.text and server.downloads == 1
     assert mf().fingerprint.etag == '"e2"'
     run(h, server)
-    assert server.checks[-1][0] == '"e2"'
+    assert server.checks[-1][0] == '"e2"' and server.downloads == 1
+
+
+def test_same_content_under_a_new_weak_etag_is_up_to_date_and_refreshes_it(h):
+    server = UrlServer(etag='W/"e1"')
+    install_url(h, server)
+    server.etag = 'W/"e2"'
+    _code, c = run(h, server)
+    assert "up to date" in c.text and server.downloads == 0 and mf().fingerprint.etag == 'W/"e2"'
 
 
 # -- url: a new candidate and the quarantine ------------------------------------------------------
