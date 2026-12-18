@@ -47,7 +47,9 @@ An option that does not apply to the chosen source is refused, never ignored.
 
 ### `remove`
 
-`appjail remove APP [--yes]`: delete the app, its private home, its menu entry, and its portal grants and decisions.
+`appjail remove APP [--yes]`: delete the app, its private home and its menu entry, and try to delete its portal
+grants and decisions: when the portal services do not answer, the removal goes on and says which step failed;
+`appjail portals APP --revoke-all` retries the grants later.
 Directories the app made unreadable are opened up first; if anything cannot be deleted the command fails, names the path
 and keeps the manifest, so it can be repeated. Refused while the app runs: close it first.
 
@@ -173,7 +175,7 @@ registers the granted `schemes` that the app's own entry declares.
 | Command | Effect |
 |---|---|
 | `appjail index add NAME --url URL` or `--file FILE` | add a catalog source (an https URL, or a local file); `--allow-private-redirects` with `--url` |
-| `appjail index remove NAME` | remove a source you added (`appjail-db` cannot be removed) |
+| `appjail index remove NAME` | remove a source you added (`appjail-db` cannot be removed; a source an appjail before 0.3 let you register under that name can) |
 | `appjail index update [NAME] [--commit COMMIT] [--allow-private-redirects]` | refresh one source or all; `--commit` (40 hex digits, `appjail-db` only) fetches that commit |
 | `appjail index rollback [NAME]` | go back to the previous catalog of a source (default `appjail-db`); can itself be rolled back |
 | `appjail index status [--json]` | the sources, their revisions, commits and update times |
