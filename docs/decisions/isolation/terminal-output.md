@@ -13,12 +13,14 @@ the app had exited.
 run; make the cleaning a default that a permission turns off; a pseudo-terminal of the app's own with a filter on its
 bytes.
 
-**Decision.** A permission `raw_terminal`, off by default, and `appjail run --raw` for one run. Unless granted, when the
-app's standard output or error is a terminal, appjail gives the app no input (if its input is a terminal), reads the
-output through a pipe in pieces of 64 KiB and writes it to the terminal with every escape sequence and control
-character removed (`termfilter.py`, `textsafe.clean_output`). Redirected output, menu launches and the window's runs are
-not terminals and are left alone. With the permission, the app has the terminal as before, and gets `TERM` from your
-environment (when it is a plausible terminal name) and the terminfo directories of the host's `/usr`.
+**Decision.** A permission `raw_terminal`, off by default, and `appjail run --raw` for one run. Unless granted, appjail
+closes the app's input when it is a terminal, reads output that goes to a terminal through a pipe in pieces of 64 KiB
+and writes it there with every escape sequence and control character removed (`termfilter.py`,
+`textsafe.clean_output`). The input is closed also when both outputs are redirected: a terminal is one device, and
+measured in the test guest, a jailed program could write to it through its input. Redirected streams, menu launches and
+the window's runs are not terminals and are left alone. With the permission, the app has the terminal as before, and
+gets `TERM` from your environment (when it is a plausible terminal name) and the terminfo directories of the host's
+`/usr`.
 
 - **A terminal is the trigger, not a window.** `display` is `wayland` unless chosen otherwise, so "has a window" does
   not tell a graphical app from a command-line one, and `none` is never inferred.
@@ -32,7 +34,7 @@ environment (when it is a plausible terminal name) and the terminfo directories 
 
 **Rejected.** Cleaning only the apps with a window (it would also catch command-line apps installed with the default
 display and spare windowed ones started from a terminal); a log file (above); no permission, always cleaning (it breaks
-terminal apps with no way out); a pseudo-terminal with a filter that keeps colours and drawing (see
+terminal apps with no way out); a pseudo-terminal with a filter that keeps colors and drawing (see
 [deferred work](../deferred.md)).
 
 **A C++ prototype.** The pump in Python takes about 18 MB/s, per line. A version in C++ (`native/termfilter/`, outside
@@ -47,7 +49,7 @@ made faster; the prototype settles four things about it.
 - *It is a different program.* The filter above removes every sequence and works in lines: it cuts at `\n`, `\r\n` and
   `\r`, and at 65536 characters. A pty proxy must keep what drawing needs, so it cannot turn `\r` into a line end (a
   carriage return moves the cursor), cannot hold bytes until a line is complete (a prompt has no end), and has to
-  recognise a sequence's class as it arrives: a byte-level state machine (ground, escape, CSI, OSC, DCS and the string
+  recognize a sequence's class as it arrives: a byte-level state machine (ground, escape, CSI, OSC, DCS and the string
   states) with an allow-list on top. Only the UTF-8 decoding, which has to survive a cut at any byte, carries over.
 - *What carries over is the way of building it.* The prototype's test is the template: the reference in Python, the
   native program run on the same bytes in pieces from one byte up, built streams and fuzzed ones, and the same bytes
@@ -74,6 +76,6 @@ class; it would give the allow-list its first version and say how often `raw_ter
 the work is taken up: the survey, a design page with the allow-list, a Python reference with the fuzz harness, then the
 jailed native program built on the prototype's tests. Nothing of it is scheduled.
 
-**Consequences.** A terminal app, or a command-line tool that asks questions, needs `raw_terminal` or `--raw`. Colours
+**Consequences.** A terminal app, or a command-line tool that asks questions, needs `raw_terminal` or `--raw`. Colors
 and progress bars that depend on a terminal are lost, and output can arrive late because a pipe is buffered. appjail
 says after the run that sequences were removed, and how to give the terminal. An app with a window behaves as before.

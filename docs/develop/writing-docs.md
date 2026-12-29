@@ -7,6 +7,7 @@ It is a single connected text: every page says where it sits in the argument, an
 
 ```sh
 tests/vm/docs.sh                # builds in the guest, strict; the result is in vm/<guest>/site
+tests/container/run.sh image    # once, and after the pins change: builds the tooling image (needs the network)
 tests/container/run.sh build    # the same in a podman container (site/), offline
 tests/container/run.sh serve    # live preview on the loopback (the URL is printed)
 ```
@@ -17,10 +18,10 @@ no web fonts, no CDN scripts, no emoji images, no maths renderer; keep it that w
 
 An inline SVG goes in a plain `<figure>` (no `markdown` attribute), with no blank line inside it and its `<desc>` on one
 line: Markdown processing would otherwise insert a `<br />`, and a `<br>` inside SVG makes the browser close the SVG,
-so nothing is drawn. Colours come from the theme's CSS variables, so the diagram follows light and dark mode.
+so nothing is drawn. Colors come from the theme's CSS variables, so the diagram follows light and dark mode.
 
 The logo in `docs/assets/` is a copy of `assets/logo-light.svg` (`logo.svg`, used in the header and on light pages) and
-`assets/logo-dark.svg`; the colours in `docs/stylesheets/appjail.css` are the logo's. Change them together.
+`assets/logo-dark.svg`; the colors in `docs/stylesheets/appjail.css` are the logo's. Change them together.
 
 ## Structure
 
