@@ -7,10 +7,12 @@ The names re-exported here are the ones tests and the `appjail` console script (
 """
 
 import argparse
+import contextlib
+import signal
 import sys
 from importlib import metadata
 
-from . import github, jail, manifest, runner, tools, updater
+from . import github, index, jail, manifest, runner, tools, updater
 from .appimage import ExtractError
 from .attest import AttestError
 from .catalog import IndexProblem
@@ -30,7 +32,7 @@ from .cmd_open import cmd_open
 from .cmd_portals import cmd_portals
 from .cmd_update import cmd_update
 from .cmd_verify import cmd_verify
-from .console import Abort, Console
+from .console import Abort, Console, report_failure
 from .desktop import DesktopError
 from .errors import JailError, RunError
 from .permargs import PERMISSION_FLAGS, dirs_from_args, files_from_args
@@ -113,7 +115,7 @@ def build_parser():
     add.add_argument("--rw", action="store_true", help="with --desktop: opened files are writable (default: read-only)")
     search = sub.add_parser("search", help="search the local index (suggestions only, never installs)")
     search.add_argument("keywords", nargs="+")
-    search.add_argument("--limit", type=positive_int, default=20, help="maximum results (default 20)")
+    search.add_argument("--limit", type=positive_int, default=index.DEFAULT_LIMIT, help=f"maximum results (default {index.DEFAULT_LIMIT})")
     search.add_argument("--all", action="store_true", help="show every match")
     search.add_argument("--json", action="store_true", help="print the result as JSON")
     idx = sub.add_parser("index", help="manage the catalogs `search` reads (the built-in appjail-db list and any you add)")
@@ -211,6 +213,8 @@ def build_parser():
     perms.add_argument("--rm-scheme", action="append", default=[], metavar="SCHEME")
     perms.add_argument("--set-env", action="append", default=[], metavar="NAME=VALUE", help="set an environment variable of the app (stored in the manifest in clear text)")
     perms.add_argument("--unset-env", action="append", default=[], metavar="NAME")
+    perms.add_argument("--rm-refused", action="store_true",
+                       help="remove every grant and variable that an earlier appjail saved and this one refuses")
     perms.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     run = sub.add_parser("run", help="run an installed app in its jail")
     run.add_argument("name")
@@ -285,7 +289,15 @@ COMMANDS = {
 }
 
 
+def default_sigchld():
+    """Undo an ignored SIGCHLD, which a parent process can hand down: the kernel would keep no exit status of a child,
+    and a check that failed would read as passed. Only the main thread can do it, so the window does it at its start."""
+    with contextlib.suppress(ValueError):
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+
+
 def main(argv=None, client=None, console=None):
+    default_sigchld()
     argv = list(sys.argv[1:] if argv is None else argv)
     app_args = []
     if "--" in argv:  # everything after -- belongs to the app
@@ -296,15 +308,12 @@ def main(argv=None, client=None, console=None):
     jail.warn_with(console.warn)
     try:
         status = COMMANDS[args.command](args, client, console, app_args)
-    except Abort as e:
-        console.error(str(e))
-        return 1
     except KeyboardInterrupt:
         console.out("interrupted")
         return 130
-    except (github.GitHubError, JailError, RunError, manifest.ManifestError, IndexProblem, ExtractError, AttestError,
-            tools.ToolError, DesktopError, OSError) as e:
-        console.error(str(e))
+    except (Abort, github.GitHubError, JailError, RunError, manifest.ManifestError, IndexProblem, ExtractError,
+            AttestError, tools.ToolError, DesktopError, OSError) as e:
+        report_failure(console, e)
         return 1
     finally:
         jail.warn_with(None)

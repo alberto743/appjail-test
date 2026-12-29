@@ -20,11 +20,19 @@ force=0; [ "${1:-}" = --force ] && force=1
 
 mkdir -p "$dl" "$vm/run"
 
-if [ ! -f "$dl/$img" ]; then
-	curl -fsSL -o "$dl/$sums" "$base_url/$sums"
-	curl -fsSL -o "$dl/$img" "$base_url/$img"
-	(cd "$dl" && grep "[ *(]$img[) ]\|[ *(]$img\$" "$sums" | "$sumtool" -c -)  # "hash  file" or the BSD style "SHA256 (file) = hash"
+# a guest and its variants share the image and test-guests.sh creates them side by side: one downloads, the others wait
+exec 9>"$dl/.lock"
+flock -w 4500 9 || { echo "another create.sh has held $dl/.lock for 75 minutes" >&2; exit 1; }  # longer than its two downloads may take
+if [ ! -f "$dl/$img" ]; then  # downloaded aside: a file of that name is trusted by the next run, so only a verified one gets it
+	rm -rf "$dl/part"  # what a failed run left; the lock is held
+	mkdir -p "$dl/part"
+	curl -fsSL --connect-timeout 30 --max-time 120 -o "$dl/part/$sums" "$base_url/$sums"
+	curl -fsSL --connect-timeout 30 --speed-limit 10240 --speed-time 60 --max-time 3600 -o "$dl/part/$img" "$base_url/$img"  # a stalled one ends after a minute
+	(cd "$dl/part" && grep "[ *(]$img[) ]\|[ *(]$img\$" "$sums" | "$sumtool" -c -)  # "hash  file" or the BSD style "SHA256 (file) = hash"
+	mv -f "$dl/part/$sums" "$dl/part/$img" "$dl/"
+	rmdir "$dl/part"
 fi
+exec 9>&-
 
 if [ "$force" = 1 ] || [ ! -f "$vm/run/disk.qcow2" ]; then
 	rm -f "$vm/run/disk.qcow2" "$vm/run/seed.iso" "$vm/run/known_hosts" "$vm/run/console.log"

@@ -146,6 +146,19 @@ def test_daemons_that_exit_are_unavailable_and_leave_nothing(tmp_path, monkeypat
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("error", [OSError(2, "No such file or directory"), audiojail.JailError("bwrap is not installed")])
+def test_daemons_that_cannot_start_are_unavailable_like_ones_that_exit(tmp_path, monkeypatch, error):
+    """The caller falls back on AudioUnavailable (no audio, or the approved Pulse socket): a failed start too."""
+    audio = audiojail.PrivateAudio("app", False, "/nonexistent", tmp_path, 1000, 1000, timeout=5)
+
+    def cannot(command, config, passwd, fd=None):
+        raise error
+    monkeypatch.setattr(audio, "_jail_argv", cannot)
+    with pytest.raises(audiojail.AudioUnavailable, match="could not start"), audio:
+        pytest.fail("must not get here")
+    assert list(tmp_path.iterdir()) == []
+
+
 # -- start-up against a fake graph --------------------------------------------------------
 
 
@@ -205,6 +218,42 @@ def test_an_unreadable_final_look_is_not_a_clean_one(fake):
         pytest.fail("a graph that was not checked must not be handed to an app")
 
 
+def test_a_pulse_socket_gone_by_the_final_look_is_refused(fake, monkeypatch):
+    """The graph can keep its nodes after pipewire-pulse went: the app would get a socket path that is not there."""
+    looks = []
+
+    class Gone:
+        def is_socket(self):
+            return not looks  # there for the first look, gone by the last
+
+    monkeypatch.setattr(audiojail.PrivateAudio, "pulse_socket", property(lambda self: Gone()))
+    real = audiojail.PrivateAudio._wait_until_up
+
+    def first_look(self, *a):
+        real(self, *a)
+        looks.append(1)
+    monkeypatch.setattr(audiojail.PrivateAudio, "_wait_until_up", first_look)
+    fake.answers.append(GOOD)
+    with pytest.raises(audiojail.AudioUnavailable, match="lost their sockets"), fake:
+        pytest.fail("a graph without its Pulse socket must not be handed to an app")
+
+
+def test_the_tools_are_looked_for_where_the_jail_finds_them(pulse_socket, module_dir, monkeypatch):
+    """A wireplumber only in /usr/local/bin is under /usr, but the jail's PATH would never find it."""
+    def which(tool, path=None):
+        return "/usr/local/bin/" + tool if path is None and tool == "wireplumber" else (
+            None if tool == "wireplumber" else f"/usr/bin/{tool}")
+    monkeypatch.setattr(audiojail.shutil, "which", which)
+    ok, why = audiojail.availability(pulse_socket, module_dirs=[module_dir])
+    assert not ok and "wireplumber is not installed" in why and "/usr/bin or /bin" in why
+
+
+def test_wireplumber_gone_by_the_final_look_is_not_a_clean_graph(fake):
+    fake.answers.extend([GOOD, dump(["Dummy-Driver", "Freewheel-Driver", "app-speaker"], wireplumber=False)])
+    with pytest.raises(audiojail.AudioUnavailable, match="could not be checked"), fake:
+        pytest.fail("a graph whose session manager went must not be handed to an app")
+
+
 def test_a_stray_node_at_the_final_look_is_refused(fake):
     fake.answers.extend([GOOD, dump(["app-speaker", "v4l2_input.platform-x.0"])])
     with pytest.raises(audiojail.AudioUnavailable, match="v4l2_input"), fake:
@@ -218,8 +267,22 @@ def test_no_audio_means_no_backend_and_no_note():
     assert audiomode.resolve(Permissions(), {}) == (None, None)
 
 
-def test_pulse_mode_is_the_pulse_socket_without_a_note():
-    assert audiomode.resolve(Permissions(audio=True, audio_mode="pulse"), {}) == ("pulse", None)
+def test_pulse_mode_is_the_pulse_socket_without_a_note(pulse_socket):
+    env = {"XDG_RUNTIME_DIR": str(socket_dir(pulse_socket))}
+    perms = Permissions(audio=True, audio_mode="pulse")
+    assert audiomode.resolve(perms, env, server=lambda path: "pipewire-pulse") == ("pulse", None)
+
+
+def test_pulse_mode_without_a_pulse_socket_says_there_is_no_audio():
+    backend, note = audiomode.resolve(Permissions(audio=True, audio_mode="pulse"), {})
+    assert backend is None and "the host has no Pulse socket, so this app gets no audio" in note
+
+
+def test_a_socket_name_that_is_not_utf8_does_not_stop_the_lookup(tmp_path):
+    table = tmp_path / "unix"
+    table.write_bytes(b"Num RefCount Protocol Flags Type St Inode Path\n"
+                      b"0: 00000002 00000000 00010000 0001 01 11 /tmp/\xff\xfe-other\n")
+    assert audiomode.host_server(str(tmp_path / "absent"), proc=str(tmp_path), unix_table=str(table)) is None
 
 
 def test_pipewire_mode_is_used_when_it_is_available(pulse_socket):

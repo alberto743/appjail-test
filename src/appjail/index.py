@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from . import indexstore
 from .catalog import IndexProblem
 
+DEFAULT_LIMIT = 20  # results of a search that gives no limit
+
 
 @dataclass(frozen=True)
 class Hit:
@@ -36,7 +38,7 @@ def _rank(app, words):
     return tier, name
 
 
-def search(keywords, limit=20):
+def search(keywords, limit=DEFAULT_LIMIT):
     """Return (hits, total matches, catalogs searched) for the keywords, best first, over every source with a
     catalog. Raises when there is no index or no keyword."""
     searched = indexstore.loaded()
@@ -45,7 +47,8 @@ def search(keywords, limit=20):
     words = [w.lower() for w in keywords if w.strip()]
     if not words:
         raise IndexProblem("give at least one keyword")
-    ranked = sorted((r, source.name, app) for source, cat in searched for app in cat.apps
-                    if (r := _rank(app, words)) is not None)
+    # the key ends with the name, unique within a catalog: two hits never fall through to comparing App objects
+    ranked = sorted(((r, source.name, app) for source, cat in searched for app in cat.apps
+                     if (r := _rank(app, words)) is not None), key=lambda hit: (hit[0], hit[1], hit[2].name))
     hits = [Hit(app.name, app.description, app.source, app.note, catalog_name) for _, catalog_name, app in ranked[:limit]]
     return hits, len(ranked), [s.name for s, _ in searched]

@@ -8,7 +8,6 @@ tier 4 when `--sha256` was given and matched, tier 5 (trust on first use) otherw
 """
 
 import re
-import shutil
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
@@ -22,6 +21,7 @@ from .imagesrc import (
     check_appimage,
     check_download_info,
     check_expected,
+    copy_checked,
     parse_sha256,
     regular_file,
     timestamp,
@@ -69,13 +69,11 @@ def cmd_add_file(args, console, svc=None, now=None):
     show_env(console, env)
     fallback = ask_extractor(console, svc.extract_ok)
     if not console.confirm(f"Copy {real.name} into appjail's store as '{name}'?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
 
     with store.staging() as stage:
         staged = stage / "download.AppImage"
-        shutil.copyfile(real, staged)
-        if staged.stat().st_size != st.st_size:
-            raise Abort("the file changed while it was copied")
+        copy_checked(real, st, staged)  # the file that was shown, bounded by its size
         digest = store.sha256_file(staged)
         tier = check_expected(digest, expected)
         check_appimage(staged)
@@ -84,7 +82,7 @@ def cmd_add_file(args, console, svc=None, now=None):
             name=name, source=f"file:{real.name}", version=version_of(digest), sha256=digest, evidence_tier=tier,
             published_at=timestamp(now), permissions=perms, env=env)
         check_record(record, "this file")
-        entries, size = swap_in(name, staged, stage, record, svc.extract, fallback)
+        entries, size = swap_in(name, staged, stage, record, svc.extract, fallback, expect=None)
     finish_add(console, args, record, entries, size)
 
 
@@ -113,16 +111,16 @@ def cmd_add_url(args, console, svc=None, now=None):
     env = env_from_args((), args.env, (), flag="--env")
     require_network_isolation(perms)
 
-    console.kv("URL", url)
+    console.kv("URL", url, max_len=None)  # validated, at most 2048: shown whole before the download is approved
     console.kv("Limit", f"{human_size(max_mib * 1024 ** 2)}; redirects may go to any host, also over plain http, "
                + ("private network addresses included" if args.allow_private_redirects
-                  else "but not to a private network address"))
+                  else "but not to a private network address unless the URL is on one (an intranet server)"))
     console.warn(NO_ORIGIN)
     show_permissions(console, perms)
     show_env(console, env)
     fallback = ask_extractor(console, svc.extract_ok)
     if not console.confirm(f"Download {urlsplit(url).hostname} in a network-only jail?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
 
     with store.staging() as stage:
         try:
@@ -139,5 +137,5 @@ def cmd_add_url(args, console, svc=None, now=None):
             name=name, source=f"url:{url}", version=version_of(digest), sha256=digest, evidence_tier=tier,
             published_at=timestamp(now), fingerprint=url_fingerprint(staged, info), permissions=perms, env=env)
         check_record(record, "this download")
-        entries, size = swap_in(name, staged, stage, record, svc.extract, fallback)
+        entries, size = swap_in(name, staged, stage, record, svc.extract, fallback, expect=None)
     finish_add(console, args, record, entries, size)

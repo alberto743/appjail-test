@@ -4,7 +4,7 @@
 """Menu entries (.desktop) that start an app through appjail, optionally for chosen MIME types.
 
 The AppImage's own .desktop file is untrusted: its Exec, Actions, TryExec and MimeType would act outside the jail. Only a
-few display fields are read from it (and sanitised); the entry itself is generated here and written by the host-side CLI.
+few display fields are read from it (and sanitized); the entry itself is generated here and written by the host-side CLI.
 Only files carrying the X-Appjail-App marker are ever touched.
 """
 
@@ -81,7 +81,7 @@ def icon_files(name):
 # -- reading the app's own .desktop file ---------------------------------------------
 
 def parse_desktop(text):
-    """The unlocalised DISPLAY_KEYS of the [Desktop Entry] group (the last assignment wins)."""
+    """The unlocalized DISPLAY_KEYS of the [Desktop Entry] group (the last assignment wins)."""
     found, inside = {}, False
     for line in text.splitlines():
         line = line.strip()
@@ -113,7 +113,7 @@ def _text(value, limit=MAX_FIELD):
 
 
 def display_fields(fields, name):
-    """The sanitised subset of the app's fields that goes into the entry."""
+    """The sanitized subset of the app's fields that goes into the entry."""
     out = {"Name": _text(fields.get("Name"), 80) or name}
     if comment := _text(fields.get("Comment")):
         out["Comment"] = comment
@@ -143,6 +143,11 @@ def split_mimes(raw):
         else:
             kept.append(item)
     return kept, ignored
+
+
+def some(items, limit=20):
+    """The first items on one line, and how many more there are: the refused types are as many as the app declares."""
+    return ", ".join(items[:limit]) + (f", … (+{len(items) - limit})" if len(items) > limit else "")
 
 
 def declared_schemes(raw):
@@ -228,16 +233,21 @@ def installed_state(name):
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if line.startswith("MimeType="):
             mimes = [m for m in line.partition("=")[2].split(";") if m]  # the registered schemes are in it, as x-scheme-handler/S
-        elif line.startswith("Exec=") and " --rw " in line:
+        elif line.startswith("Exec=") and f" open {name} --rw -- %" in line:  # the option, not a launcher path that holds it
             rw = True
     return mimes, rw
+
+
+def _refuse_foreign(name):
+    path = entry_path(name)
+    if os.path.lexists(path) and marker_of(path) != name:
+        raise DesktopError(f"{path} exists and was not created by appjail; not touching it")
 
 
 def write_entry(name, text):
     """Write the entry atomically; never replace a file that is not ours."""
     path = entry_path(name)
-    if os.path.lexists(path) and marker_of(path) != name:
-        raise DesktopError(f"{path} exists and was not created by appjail; not touching it")
+    _refuse_foreign(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     store.atomic_write(path, text)
     return path
@@ -384,15 +394,20 @@ def refresh_cache():
 
 
 def install(name, root, mimes=(), rw=False, argv=None, convert=None, schemes=()):
-    """Write the entry and the icon for an app. Returns (entry path, icon size or None, icon note or None)."""
-    fields = read_app_desktop(root)
-    note = None
+    """Write the entry and the icon for an app. Returns (entry path, icon size or None, icon note or None). DesktopError
+    when the entry cannot be written: `add` and `update` call this after the app is in place, which it stays."""
     try:
-        size = install_icon(name, root, fields, convert)
-    except DesktopError as e:
-        size, note = None, str(e)
-        remove_icons(name)
-    path = write_entry(name, build_entry(name, fields, mimes, rw, argv, icon=size is not None, schemes=schemes))
+        fields = read_app_desktop(root)
+        _refuse_foreign(name)  # before the icon: beside an entry that is not ours, it may not be ours either
+        note = None
+        try:
+            size = install_icon(name, root, fields, convert)
+        except (DesktopError, OSError) as e:
+            size, note = None, f"no icon: {e}" if isinstance(e, OSError) else str(e)
+            remove_icons(name)
+        path = write_entry(name, build_entry(name, fields, mimes, rw, argv, icon=size is not None, schemes=schemes))
+    except OSError as e:
+        raise DesktopError(f"cannot write the menu entry: {clean(str(e), 200)}") from e
     refresh_cache()
     return path, size, note
 
@@ -401,6 +416,8 @@ def remove(name):
     """Delete the app's entry and icons (only our own files). True if there was an entry."""
     path = entry_path(name)
     ours = marker_of(path) == name
+    if os.path.lexists(path) and not ours:
+        return False  # somebody else's entry: the icon it names is not ours to delete
     if ours:
         path.unlink(missing_ok=True)
     remove_icons(name)
@@ -458,6 +475,10 @@ def install_gui(icon_svg, argv=None):
     if len(icon_svg) > MAX_SVG_BYTES or not _is_svg(icon_svg):
         raise DesktopError("the packaged icon is missing or damaged; not creating the entry")
     icon = gui_icon_path()
+    if not os.path.lexists(path) and os.path.lexists(icon) and (icon.is_symlink() or not icon.is_file()
+                                                                or icon.read_bytes() != icon_svg):
+        raise DesktopError(f"{icon} exists without appjail's menu entry, so it may not be appjail's; delete or move it "
+                           "and try again")
     icon.parent.mkdir(parents=True, exist_ok=True)
     store.atomic_write(icon, icon_svg)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -477,12 +498,17 @@ def remove_gui():
     return ours
 
 
-def dangling(exists=lambda n: store.manifest_path(n).exists()):
-    """Marked entries whose app is gone: [(app name, path)]."""
+def app_is_gone(name):
+    """True when the app a marker names has no manifest or no directory any more."""
+    return not (store.manifest_path(name).exists() and store.app_dir(name).is_dir())
+
+
+def dangling():
+    """Marked entries whose app is gone (its manifest, or its directory): [(app name, path)]."""
     out = []
     for path in sorted(applications_dir().glob("appjail-*.desktop")) if applications_dir().is_dir() else []:
         app = marker_of(path)
-        if app and path.name == f"appjail-{app}.desktop" and not exists(app):
+        if app and path.name == f"appjail-{app}.desktop" and app_is_gone(app):
             out.append((app, path))
     return out
 

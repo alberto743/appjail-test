@@ -120,7 +120,7 @@ class Answers(cli.Console):
     def out(self, line="", max_len=None):
         self.lines.append(line)
 
-    def warn(self, line):
+    def warn(self, line, max_len=None):
         self.lines.append("! warning: " + line)
 
     def error(self, line):
@@ -139,7 +139,7 @@ class Script(cli.Console):
     def out(self, line="", max_len=None):
         self.lines.append(line)
 
-    def warn(self, line):
+    def warn(self, line, max_len=None):
         self.lines.append("! warning: " + line)
 
     def error(self, line):
@@ -385,6 +385,32 @@ def install(sandbox, name="app", content=b"image-bytes", sha=None, **perms):
     return digest
 
 
+@contextlib.contextmanager
+def unblock_fifo_after(fifo, timeout=10):
+    """For a test of code that must never wait on `fifo`: past `timeout` seconds, a writer opens and closes it, so a
+    blocking open or read returns (at end-of-file) instead of hanging the suite, and the test fails."""
+    import threading
+    done, fired = threading.Event(), []
+
+    def unblock():
+        if done.wait(timeout):
+            return
+        fired.append(True)
+        while not done.is_set():  # until a reader is there to release (a non-blocking writer open needs one)
+            try:
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                done.wait(0.05)
+    t = threading.Thread(target=unblock, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        done.set()
+        t.join(5)
+    assert not fired, f"the code waited on {fifo}"
+
+
 def wait_for(condition, timeout, interval=0.1):
     """Poll `condition` until it is true or `timeout` seconds pass; return whether it became true."""
     deadline = time.monotonic() + timeout
@@ -427,9 +453,9 @@ class Extractor:
         return 1, 1
 
 
-def make_png(size=64, colour=6, depth=8, interlace=False, extra=(), width=None):
+def make_png(size=64, color=6, depth=8, interlace=False, extra=(), width=None):
     """A valid PNG of flat pixels, built with the standard library. `extra` is a list of (type, body) chunks put before IDAT."""
-    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
     width = width or size
     if interlace:
         passes = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
@@ -440,8 +466,8 @@ def make_png(size=64, colour=6, depth=8, interlace=False, extra=(), width=None):
 
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-    chunks = [chunk(b"IHDR", struct.pack(">IIBBBBB", width, size, depth, colour, 0, 0, int(interlace)))]
-    if colour == 3:
+    chunks = [chunk(b"IHDR", struct.pack(">IIBBBBB", width, size, depth, color, 0, 0, int(interlace)))]
+    if color == 3:
         chunks.append(chunk(b"PLTE", bytes(i % 256 for i in range(3 * (1 << depth)))))
     chunks += [chunk(kind, body) for kind, body in extra]
     chunks += [chunk(b"IDAT", zlib.compress(raw)), chunk(b"IEND", b"")]
@@ -466,7 +492,7 @@ def png_info(data):
     raw = zlib.decompress(idat)
     stride = width * bpp
     prev = bytearray(stride)
-    colours = set()
+    colors = set()
     for y in range(height):
         row = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
         ft = raw[y * (stride + 1)]
@@ -484,9 +510,9 @@ def png_info(data):
                 p = a + b - c
                 pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                 row[i] = (row[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-        colours.update(bytes(row[i:i + bpp]) for i in range(0, stride, bpp))
+        colors.update(bytes(row[i:i + bpp]) for i in range(0, stride, bpp))
         prev = row
-    return width, height, len(colours)
+    return width, height, len(colors)
 
 
 def permission_lines_text(p):

@@ -3,9 +3,11 @@
 
 import os
 import shutil
+import signal
 import stat
 import struct
 import subprocess
+import time
 from unittest import mock
 
 import pytest
@@ -15,8 +17,9 @@ from appjail.appimage import ExtractError, UnsafeTree, UnsupportedImage
 
 from .helpers import stub, write_image
 
-HAVE_TOOLS = bool(shutil.which("bwrap") and shutil.which("mksquashfs") and appimage.have_unsquashfs())
-needs_tools = pytest.mark.skipif(not HAVE_TOOLS, reason="needs bwrap, mksquashfs and unsquashfs (run in the test guest)")
+HAVE_TOOLS = bool(os.environ.get("APPJAIL_INTEGRATION") == "1" and shutil.which("bwrap") and shutil.which("mksquashfs")
+                  and appimage.have_unsquashfs())
+needs_tools = pytest.mark.skipif(not HAVE_TOOLS, reason="real bwrap: needs APPJAIL_INTEGRATION=1, mksquashfs and unsquashfs (run in the test guest)")
 
 
 # -- offset detection -----------------------------------------------------------------------
@@ -172,6 +175,22 @@ def test_remove_tree_of_a_symlink_removes_the_link_and_leaves_its_target_alone(t
     (target / "sub").chmod(0o755)
 
 
+def test_a_symlink_that_cannot_be_removed_is_left_quietly_unless_strict(tmp_path):
+    """Cleanup of scratch space must not replace the error that led to it."""
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    link = parent / "link"
+    link.symlink_to(tmp_path)
+    parent.chmod(0o555)  # the link cannot be unlinked
+    try:
+        store.remove_tree(link)
+        assert os.path.lexists(link)
+        with pytest.raises(PermissionError):
+            store.remove_tree(link, strict=True)
+    finally:
+        parent.chmod(0o755)
+
+
 def test_remove_tree_handles_unreadable_dirs(tree):
     """A mode-000 directory (an app can make one in its home) must not survive and must not be reported removed."""
     deep = tree / "a" / "b"
@@ -206,6 +225,34 @@ def test_supervise_captures_output():
 def test_supervise_timeout():
     with pytest.raises(jail.JailError, match="timed out"):
         jail.supervise(["/bin/sleep", "30"], timeout=0.5)
+
+
+def test_the_timeout_holds_while_a_descendant_keeps_the_output_open():
+    """The leader exits at once; a child it left behind holds stdout. The run ends at the timeout, killed, not when
+    the pipes happen to close."""
+    start = time.monotonic()
+    with pytest.raises(jail.JailError, match="timed out"):
+        jail.supervise(["/bin/sh", "-c", "sleep 30 & exit 0"], timeout=1)
+    assert time.monotonic() - start < 4
+
+
+def test_the_watched_tree_is_checked_once_more_when_the_command_exits(tmp_path, monkeypatch):
+    """Grown past its limit just before exiting, between two polls."""
+    readable = jail.readable
+    monkeypatch.setattr(jail, "readable", lambda fd, timeout: readable(fd, 20))  # the first look finds it ended
+    monkeypatch.setattr(jail._Capture, "is_alive", lambda self: False)  # and its output read: no poll in between
+    with pytest.raises(jail.OutputTooLarge):
+        jail.supervise(["/bin/sh", "-c", f"head -c 3000000 /dev/zero > {tmp_path}/big"], timeout=20,
+                       watch=(tmp_path, 1_000_000, 100))
+
+
+def test_a_command_that_closes_its_output_ends_normally(tmp_path):
+    pid = tmp_path / "pid"
+    try:
+        proc = jail.supervise(["/bin/sh", "-c", f"sleep 30 >/dev/null 2>&1 & echo $! > {pid}; echo done"], timeout=20)
+        assert proc.returncode == 0 and proc.stdout == "done\n"
+    finally:
+        os.kill(int(pid.read_text()), signal.SIGKILL)  # a command that ended normally leaves its children
 
 
 def test_watchdog_kills_oversized_output(tmp_path):
@@ -287,7 +334,7 @@ def test_extracts_and_validates(lab):
 
 
 @needs_tools
-def test_setuid_and_readonly_dirs_neutralised(lab):
+def test_setuid_and_readonly_dirs_neutralized(lab):
     lab.good_tree()
     (lab.src_dir / "usr/share/data").chmod(0o4755)
     (lab.src_dir / "usr/share").chmod(0o555)

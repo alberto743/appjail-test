@@ -73,7 +73,7 @@ def test_mismatch_installs_nothing(h):
 
 
 def test_http_hop_needs_extra_confirmation_without_a_hash(h):
-    with pytest.raises(Abort, match="cancelled"):
+    with pytest.raises(Abort, match="canceled"):
         add_url(h, "--name", "x", answers=("y", "n"), download=Downloader(http_hop=True))
     h.assert_nothing_installed("x")
     console = add_url(h, "--name", "x", answers=("y", "y"), download=Downloader(http_hop=True))
@@ -108,7 +108,7 @@ def test_max_size_is_passed_and_checked(h):
 
 def test_declining_downloads_nothing(h):
     dl = Downloader()
-    with pytest.raises(Abort, match="cancelled"):
+    with pytest.raises(Abort, match="canceled"):
         add_url(h, "--name", "x", answers=("n",), download=dl)
     assert dl.calls == []
 
@@ -142,7 +142,7 @@ def test_an_unrecordable_download_installs_nothing(h):
 def test_private_redirects_are_allowed_only_on_request(h):
     dl = Downloader()
     console = add_url(h, download=dl)
-    assert dl.private is False and "but not to a private network address" in console.text
+    assert dl.private is False and "but not to a private network address unless the URL is on one" in console.text
     dl = Downloader()
     console = add_url(h, "--name", "other", "--allow-private-redirects", download=dl)
     assert dl.private is True and "private network addresses included" in console.text
@@ -156,3 +156,13 @@ def test_private_redirects_are_allowed_only_on_request(h):
 def test_private_redirects_switch_is_refused_where_it_does_not_apply(h, argv, message):
     console = Script(())
     assert cli.main(argv, console=console) == 1 and message in console.text
+
+
+def test_the_whole_url_is_shown_before_the_download_is_asked(h):
+    url = "https://example.org/dl/" + "a" * (2040 - len("https://example.org/dl/") - len(".AppImage")) + ".AppImage"
+    console = Script(["n"])
+    args = cli.build_parser().parse_args(["add", "--url", url])
+    with pytest.raises(Abort):
+        cmd_addimage.cmd_add_url(args, console, Services(download_url=Downloader(), extract=h.extract,
+                                                          extract_ok=lambda: True), now=NOW)
+    assert any(url in line for line in console.lines)  # not cut at a display length: this is what is approved

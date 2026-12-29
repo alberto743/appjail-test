@@ -19,6 +19,8 @@ DBUS_BLOCKED = ("org.freedesktop.DBus", "org.freedesktop.systemd1", "org.freedes
                 # any client of the bus, so these names are the only thing between an app and the screen or the keyboard
                 "org.gnome.Mutter", "org.freedesktop.a11y", "org.gnome.ScreenSaver",
                 "org.kde.kglobalaccel", "org.kde.keyboard",
+                # org.a11y.Bus gives the address of the accessibility bus, which has no policy of its own
+                "org.a11y",
                 # measured on Muffin 6.4: its DisplayConfig answers any client and can apply a monitor layout, the backlight and
                 # the gamma ramps
                 "org.cinnamon.Muffin",
@@ -120,7 +122,7 @@ def check_dbus_name(name, key="dbus_filter"):
     for blocked in DBUS_BLOCKED:
         hit = base == blocked or base.startswith(blocked + ".") or (wild and blocked.startswith(base + "."))
         if hit:
-            hint = " (an app that needs it for assistive tools takes the `accessibility` permission)" if blocked == "org.freedesktop.a11y" else ""
+            hint = " (an app that needs it for assistive tools takes the `accessibility` permission)" if blocked in ("org.freedesktop.a11y", "org.a11y") else ""
             raise ManifestError(f"{key} entry {name!r} is refused: it reaches {blocked}, which can control the host or the desktop{hint}")
     return name
 
@@ -145,7 +147,8 @@ ENV_MAX_VALUE = 1024
 # change them.
 ENV_REFUSED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "XDG_RUNTIME_DIR", "APPDIR", "APPIMAGE_EXTRACT_AND_RUN",
                "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "GDK_BACKEND", "QT_QPA_PLATFORM", "MOZ_ENABLE_WAYLAND",
-               "ELECTRON_OZONE_PLATFORM_HINT", "SDL_VIDEODRIVER", "DBUS_SESSION_BUS_ADDRESS", "PULSE_SERVER", "GTK_USE_PORTAL")
+               "ELECTRON_OZONE_PLATFORM_HINT", "SDL_VIDEODRIVER", "DBUS_SESSION_BUS_ADDRESS", "PULSE_SERVER", "GTK_USE_PORTAL",
+               "AT_SPI_BUS_ADDRESS")
 # Common names that make the dynamic loader, an interpreter, a toolkit or a graphics stack load code from a path of the
 # caller's choosing. Not exhaustive: a guard against a mistake, not a boundary (the app can set them for itself).
 ENV_REFUSED_HOOKS = ("BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE", "JAVA_TOOL_OPTIONS",
@@ -156,13 +159,22 @@ ENV_REFUSED_HOOKS = ("BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_PATH", "ELECTRON_R
 ENV_REFUSED_PREFIXES = ("LD_", "PYTHON", "PERL", "RUBY", "LUA_", "GST_PLUGIN", "VK_")
 
 
-def check_env(key, value):
-    """One entry of [env]: a plain name that appjail does not set, and a short text value."""
+def check_env_name(key):
+    """A plain name that appjail does not set and that makes no program load code."""
     match(key, ENV_NAME_RE, "env name")
     if key in ENV_REFUSED:
         raise ManifestError(f"env name {key} is refused: appjail sets it from the permissions")
     if key in ENV_REFUSED_HOOKS or key.startswith(ENV_REFUSED_PREFIXES):
         raise ManifestError(f"env name {key} is refused: it makes a program load code of the caller's choosing")
+    return key
+
+
+def check_env(key, value, lenient=False):
+    """One entry of [env]: a name `check_env_name` accepts (`lenient`: any plain name), and a short text value."""
+    if lenient:
+        match(key, ENV_NAME_RE, "env name")
+    else:
+        check_env_name(key)
     if not isinstance(value, str):
         raise ManifestError(f"env {key} must be a string")
     if value:
@@ -170,11 +182,12 @@ def check_env(key, value):
     return key, value
 
 
-def check_env_table(pairs):
-    """The whole [env] table, as (name, value) pairs: valid, without duplicates, at most ENV_MAX_ENTRIES."""
+def check_env_table(pairs, lenient=False):
+    """The whole [env] table, as (name, value) pairs: valid, without duplicates, at most ENV_MAX_ENTRIES. `lenient` accepts
+    the names that the policy refuses."""
     if len(pairs) > ENV_MAX_ENTRIES:
         raise ManifestError(f"env has more than {ENV_MAX_ENTRIES} entries")
-    names = [check_env(k, v)[0] for k, v in pairs]
+    names = [check_env(k, v, lenient)[0] for k, v in pairs]
     if len(set(names)) != len(names):
         raise ManifestError("env names must be unique")
     return pairs
@@ -306,17 +319,19 @@ def check_dir(entry):
     if path in ("/", "~/") or ".." in path.split("/"):
         raise ManifestError(f"dirs entry {entry!r}: path is too broad or contains '..'")
     if os.path.normpath(path) != path.rstrip("/"):
-        raise ManifestError(f"dirs entry {entry!r}: path is not normalised (no '.', empty or repeated components)")
+        raise ManifestError(f"dirs entry {entry!r}: path is not normalized (no '.', empty or repeated components)")
     reason = directory_reason(path.rstrip("/") or path, mode, ANY_USER)
     if reason:
         raise ManifestError(f"dirs entry {entry!r} is refused: {reason}")
     return entry
 
 
-def normalize_dir(spec, home, cwd):
+def normalize_dir(spec, home, cwd, check=True):
     """Canonical `permissions.dirs` entry for a user-typed PATH[:ro|:rw].
 
-    Relative paths resolve against cwd; paths below home become `~/...`. No symlinks are resolved.
+    Relative paths resolve against cwd; paths below home become `~/...`. No symlinks are resolved, so a '..' is refused:
+    the caller resolves it first (permargs.resolved_dir). `check=False` skips
+    check_dir, for an entry that is only looked up among the saved ones (`perms --rm-dir`).
     """
     path, mode = spec, ""
     if spec.endswith((":ro", ":rw")):
@@ -327,6 +342,8 @@ def normalize_dir(spec, home, cwd):
         raise ManifestError("a directory path with ':' in it cannot be granted (':' separates the mode)")
     if path.startswith("~/"):
         path = os.path.join(str(home), path[2:])
+    if ".." in path.split("/"):  # the caller resolves it (permargs.resolved_dir): as text it can cross a link wrongly
+        raise ManifestError("a directory path with '..' in it must be resolved first")
     path = os.path.normpath(os.path.join(str(cwd), path))
     home = os.path.normpath(str(home))
     if path == home or home.startswith(path.rstrip(os.sep) + os.sep) or path == os.sep:
@@ -334,7 +351,7 @@ def normalize_dir(spec, home, cwd):
     if path.startswith(home + os.sep):
         path = "~/" + path[len(home) + 1:]
     entry = path + (":rw" if mode == ":rw" else "")
-    return check_dir(string(entry, "directory"))
+    return check_dir(string(entry, "directory")) if check else string(entry, "directory")
 
 
 def split_file_mode(spec):
