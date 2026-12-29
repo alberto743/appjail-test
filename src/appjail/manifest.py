@@ -9,7 +9,7 @@ what the jail may do. Unknown keys and malformed values are errors, never ignore
 
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +20,7 @@ from .grants import (
     check_dbus_name,
     check_dbus_own,
     check_dir,
+    check_env_name,
     check_env_table,
     check_portal_interface,
     check_scheme,
@@ -262,8 +263,41 @@ def _env(table):
     return tuple(sorted(table.items()))
 
 
-def validate(m):
-    """Return m after checking every field; raise ManifestError otherwise."""
+# The grants that are lists of names, each with its check.
+GRANT_LISTS = (("dbus_filter", check_dbus_name), ("dbus_own", check_dbus_own),
+               ("portal_interfaces", check_portal_interface), ("dirs", check_dir), ("schemes", check_scheme))
+
+
+def refused_entries(lists, names):
+    """(key, entry, reason) for each entry the policy refuses, in `lists` (the grant lists by key) and among the
+    variables `names` (key `env`)."""
+    out = []
+    for key, check in (*GRANT_LISTS, ("env", check_env_name)):
+        for entry in names if key == "env" else lists.get(key, ()):
+            try:
+                check(entry)
+            except ManifestError as e:
+                out.append((key, entry, str(e)))
+    return out
+
+
+def refused(m):
+    """The listed grants and the variables of `m` that the policy refuses. An earlier appjail may have saved one that a
+    later one refuses; the manifest still loads leniently, so that `perms` can show and remove it, while a launch, an
+    update and a save refuse it."""
+    return refused_entries({key: getattr(m.permissions, key) for key, _ in GRANT_LISTS}, [name for name, _ in m.env])
+
+
+def without_refused(m):
+    """`m` without the entries that `refused` lists."""
+    drop = {(key, entry) for key, entry, _ in refused(m)}
+    lists = {key: tuple(e for e in getattr(m.permissions, key) if (key, e) not in drop) for key, _ in GRANT_LISTS}
+    return replace(m, permissions=replace(m.permissions, **lists), env=tuple(v for v in m.env if ("env", v[0]) not in drop))
+
+
+def validate(m, lenient=False):
+    """Return m after checking every field; raise ManifestError otherwise. `lenient` accepts grants and variables that the
+    policy refuses (see `refused`), for the commands that show or remove them; their shape is still checked."""
     match(m.name, NAME_RE, "name")
     _source(m)
     string(m.version, "version", 128)
@@ -290,24 +324,18 @@ def validate(m):
     for key, check in zip(LIMIT_KEYS, (memory_max, cpu_quota, tasks_max)):
         if getattr(p, key) != "":
             check(getattr(p, key))
-    for n in p.dbus_filter:
-        check_dbus_name(n)
-    for n in p.dbus_own:
-        check_dbus_own(n)
-    for n in p.portal_interfaces:
-        check_portal_interface(n)
     _portal_consistency(p)
     _network_consistency(p)
     _audio_consistency(p)
     for d in p.dirs:
-        check_dir(string(d, "permissions.dirs entry"))
+        string(d, "permissions.dirs entry")
     if len(p.schemes) > MAX_SCHEMES or len(set(p.schemes)) != len(p.schemes):
         raise ManifestError(f"permissions.schemes holds at most {MAX_SCHEMES} different entries")
-    for s in p.schemes:
-        check_scheme(s)
     if not isinstance(m.env, tuple) or not all(isinstance(e, tuple) and len(e) == 2 for e in m.env):
         raise ManifestError("env must be a table")
-    check_env_table(m.env)
+    check_env_table(m.env, lenient=True)  # the names the policy refuses: below, with the other grants
+    if not lenient and (bad := refused(m)):
+        raise ManifestError(f"{bad[0][2]} (`appjail perms {m.name} --rm-refused` removes it)")
     return m
 
 
@@ -319,7 +347,7 @@ def check_name(name):
     return name
 
 
-def loads(text):
+def loads(text, lenient=False):
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
@@ -338,13 +366,18 @@ def loads(text):
         published_at=data["published_at"], owner_id=data.get("owner_id"), channel=data.get("channel", "stable"),
         fingerprint=_fingerprint(data["fingerprint"]) if "fingerprint" in data else None,
         permissions=_permissions(data.get("permissions", {})), env=_env(data.get("env", {})),
-    ))
+    ), lenient)
 
 
-def load(path):
-    """The manifest at `path`, which must be named after its app: the commands find an app's files by that name."""
+def load(path, lenient=False):
+    """The manifest at `path`, which must be named after its app: the commands find an app's files by that name.
+    `lenient`: see `validate`."""
     path = Path(path)
-    m = loads(path.read_text(encoding="utf-8"))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:  # a manifest like any other broken one: the callers handle ManifestError
+        raise ManifestError(f"{path.name} is not valid UTF-8 (byte {e.start})") from None
+    m = loads(text, lenient)
     if m.name != path.stem:
         raise ManifestError(f"the manifest of '{m.name}' is in a file named {path.name}")
     return m

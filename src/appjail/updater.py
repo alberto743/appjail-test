@@ -9,6 +9,8 @@ on an old `published_at`: a different candidate starts a new clock.
 """
 
 import json
+import os
+import shutil
 from datetime import UTC, datetime, timedelta
 
 from . import manifest, store
@@ -28,24 +30,27 @@ def parse_stamp(text):
 
 
 def candidate_key(release, asset):
-    """Identity of a candidate: the digest when GitHub gives one, else tag, publish time and size."""
-    return asset.sha256 or f"{release.tag}|{release.published_at}|{asset.size}"
+    """Identity of a candidate: the digest when GitHub gives one, else tag, publish time, asset name and size (two
+    assets of one release have a clock each)."""
+    return asset.sha256 or f"{release.tag}|{release.published_at}|{asset.name}|{asset.size}"
 
 
 def blocks(m, info, asset, attested=None):
     """Reasons the update must not proceed, whatever the user says.
 
-    attested: for a tier 1 app, whether GitHub holds an attestation for the candidate (None otherwise).
+    attested: for a tier 1 app, whether GitHub holds an attestation for the candidate; None when that cannot be known
+    before the download (no GitHub digest to look it up by): the download is then looked up by its own sha256, and
+    install_release refuses it unless its attestation verifies.
     """
     out = []
     if m.owner_id is not None and info.owner_id != m.owner_id:
         out.append(f"OWNER CHANGE: the repository is now owned by {info.owner} (account id {info.owner_id}), "
                    f"not the account pinned when it was added (id {m.owner_id})")
-    if m.evidence_tier == 1 and not attested:
-        why = ("no build attestation for this asset on GitHub" if asset.sha256
-               else "GitHub gives no digest for this asset, so its build attestation cannot be looked up")
-        out.append(f"EVIDENCE DOWNGRADE: tier 1 → 3 or 4 ({why})")
+    if m.evidence_tier == 1 and asset.sha256 and not attested:
+        out.append("EVIDENCE DOWNGRADE: tier 1 → 3 (no build attestation for this asset on GitHub)")
         return out
+    if m.evidence_tier == 1:
+        return out  # attested, or to be checked on the downloaded bytes
     new_tier = asset.base_tier
     if m.evidence_tier > 1 and new_tier > m.evidence_tier:
         out.append(f"EVIDENCE DOWNGRADE: tier {m.evidence_tier} → {new_tier} "
@@ -98,13 +103,30 @@ def _write_pending(name, data):
     store.atomic_write(path, json.dumps(data), 0o600)
 
 
+# Each function below that changes the pending record does it under the app's lock: the caller must not hold it.
+
+
 def note_seen(name, key, tag, now):
     """First-seen time of this candidate, recorded on first sight and kept afterwards."""
-    prev = load_pending(name)
-    if prev and prev["key"] == key:
-        return parse_stamp(prev["first_seen"])
-    _write_pending(name, {"key": key, "tag": tag, "first_seen": stamp(now)})
+    with store.app_lock(name):
+        prev = load_pending(name)
+        if prev and prev["key"] == key:
+            return parse_stamp(prev["first_seen"])
+        _write_pending(name, {"key": key, "tag": tag, "first_seen": stamp(now)})
     return now.replace(microsecond=0)
+
+
+def waits_for(pending, release):
+    """Whether the pending candidate is an asset without a digest of this release (see candidate_key), whatever its
+    name and size: it may have been replaced upstream since."""
+    return bool(pending) and pending["key"].startswith(f"{release.tag}|{release.published_at}|")
+
+
+def restart(name, key, tag, now, digest):
+    """Start the quarantine again for a candidate whose content changed: its new clock and its new hash in one write,
+    so a failure leaves the old record (and the next run notices the change again) rather than a clock with no hash."""
+    with store.app_lock(name):
+        _write_pending(name, {"key": key, "tag": tag, "first_seen": stamp(now), "sha256": digest})
 
 
 def record_hash(name, key, digest):
@@ -113,10 +135,10 @@ def record_hash(name, key, digest):
     The hash is compared with the download that is finally installed, so an asset swapped in place
     during the quarantine is noticed. Ignored when the pending candidate is not this one.
     """
-    prev = load_pending(name)
-    if not prev or prev["key"] != key:
-        return
-    _write_pending(name, {**prev, "sha256": digest})
+    with store.app_lock(name):
+        prev = load_pending(name)
+        if prev and prev["key"] == key:
+            _write_pending(name, {**prev, "sha256": digest})
 
 
 def pending_image(name):
@@ -124,20 +146,54 @@ def pending_image(name):
     return store.app_dir(name) / "pending.AppImage"
 
 
-def record_url_candidate(name, tag, now, digest, fingerprint, etag=None, last_modified=None):
-    """Start the quarantine of a downloaded `url:` candidate, keyed by its sha256, and remember what the server said
-    about it (so a later check can ask whether it still serves the same file)."""
+def keep_url_candidate(name, image, tag, now, digest, fingerprint, etag=None, last_modified=None):
+    """Start the quarantine of a downloaded `url:` candidate: move `image` in place of the one kept before and record
+    it, keyed by its sha256, with what the server said about it (so a later check can ask whether it still serves the
+    same file). Under one lock, so no other command puts its record beside this image."""
     data = {"key": digest, "tag": tag, "first_seen": stamp(now), "sha256": digest,
             "size": fingerprint.size, "chunks": fingerprint.chunks}
     data |= {k: v for k, v in (("etag", etag), ("last_modified", last_modified)) if v}
-    _write_pending(name, data)
+    with store.app_lock(name):
+        _clear_pending(name)
+        os.replace(image, pending_image(name))  # a crash leaves no half-written pending image under its real name
+        _write_pending(name, data)
+
+
+def copy_url_candidate(name, pending, dest):
+    """Copy the kept image to `dest`; False when `pending` is no longer the record, or the bytes are not the recorded
+    ones: that candidate is dropped."""
+    with store.app_lock(name):
+        if load_pending(name) != pending:
+            return False
+        shutil.copyfile(pending_image(name), dest)
+        if store.sha256_file(dest) == pending["sha256"]:  # the copy that is installed is the one checked
+            return True
+        _clear_pending(name)
+        return False
+
+
+def refresh_pending_validators(name, digest, etag=None, last_modified=None):
+    """The waiting `url:` candidate `digest` was downloaded again and is the same file under new validators: keep its
+    clock, record the validators so the next check can ask the server cheaply again."""
+    with store.app_lock(name):
+        prev = load_pending(name)
+        if not prev or prev.get("sha256") != digest:
+            return
+        data = {k: v for k, v in prev.items() if k not in ("etag", "last_modified")}
+        data |= {k: v for k, v in (("etag", etag), ("last_modified", last_modified)) if v}
+        _write_pending(name, data)
 
 
 def clear_pending(name):
+    with store.app_lock(name):
+        _clear_pending(name)
+
+
+def _clear_pending(name):
     pending_path(name).unlink(missing_ok=True)
     image = pending_image(name)
     image.unlink(missing_ok=True)
-    image.with_name(image.name + ".part").unlink(missing_ok=True)  # left by a crash while it was copied
+    image.with_name(image.name + ".part").unlink(missing_ok=True)  # left by an older appjail that copied it there
 
 
 def installed():

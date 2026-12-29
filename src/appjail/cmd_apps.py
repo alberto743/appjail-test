@@ -22,6 +22,7 @@ from . import (
 from .cmd_desktop import forget, refresh_schemes
 from .console import Abort, human_size
 from .errors import RunError
+from .install import save_manifest
 from .permargs import (
     ENV_IN_CLEAR,
     PERMISSION_FLAGS,
@@ -34,6 +35,7 @@ from .permargs import (
     permission_lines,
     portals_from_args,
     require_network_isolation,
+    resolved_dir,
     schemes_from_args,
     warn_new_grants,
 )
@@ -50,7 +52,7 @@ def cmd_tools(args, console, download=jail.download):
     console.kv("Size", f"{human_size(tool.size)} ({tool.size} bytes)")
     console.kv("sha256", f"{tool.sha256} (pinned in appjail's source)")
     if not console.confirm("Download it in a network-only jail and keep it only if it matches?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     try:
         tools.install(args.tool, download)
     except tools.ToolError as e:
@@ -101,7 +103,7 @@ def cmd_list(console, long=False, as_json=False, table=False):
         apps = []
         for name in names:
             try:
-                apps.append(list_json(name, manifest.load(store.manifest_path(name))))
+                apps.append(list_json(name, manifest.load(store.manifest_path(name), lenient=True)))
             except (manifest.ManifestError, OSError) as e:
                 apps.append({"name": name, "error": f"unreadable manifest ({e})"})
         console.json(apps)
@@ -111,7 +113,7 @@ def cmd_list(console, long=False, as_json=False, table=False):
     rows, details = [], {}
     for name in names:
         try:
-            m = manifest.load(store.manifest_path(name))
+            m = manifest.load(store.manifest_path(name), lenient=True)
         except (manifest.ManifestError, OSError) as e:
             rows.append((name, "", f"(unreadable manifest: {e})", "", "", ""))
             continue
@@ -135,18 +137,28 @@ def cmd_list(console, long=False, as_json=False, table=False):
 
 def revoke_portal_grants(name, mpath, console):
     """Drop the app's document-portal grants and other remembered portal decisions, so a later app with the same name
-    starts with none. Only noted when the app had portals and the store is unreachable."""
+    starts with none. Best effort: each step is tried on its own, and each failure is told (a warning when the app has
+    portals, a note otherwise: it may have had them before, or the services may simply not run); the removal goes on."""
     app = portal.app_id(name)
+    failures = []
     try:
         portal.revoke_documents(app, os.environ, portal.granted_documents(app, os.environ))
+    except RunError as e:
+        failures.append(f"its document-portal grants were not revoked ({e}); "
+                        f"`appjail portals {name} --revoke-all` retries")
+    try:
         portal.forget_permissions(app, os.environ)
     except RunError as e:
-        try:
-            had_portals = manifest.load(mpath).permissions.portals
-        except (manifest.ManifestError, OSError):
-            had_portals = False
-        if had_portals:
-            console.note(f"document-portal grants were not revoked ({e}); see `appjail portals`")
+        failures.append(f"its remembered portal decisions were not forgotten ({e}); "
+                        f"`appjail portals {name} --revoke-all` forgets them once the app is removed")
+    if not failures:
+        return
+    try:
+        had_portals = manifest.load(mpath, lenient=True).permissions.portals
+    except (manifest.ManifestError, OSError):
+        had_portals = True  # unknown: say it
+    for failure in failures:
+        (console.warn if had_portals else console.note)(f"{name}: {failure}")
 
 
 def cmd_remove(args, console):
@@ -156,13 +168,13 @@ def cmd_remove(args, console):
         raise Abort(f"unknown app '{name}'")
     console.out(f"This deletes the manifest and the app's files, including its private home (its settings and data): {adir}")
     if not args.yes and not console.confirm(f"Remove {name}?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     with store.app_lock(name):
         store.refuse_if_running(name)
         revoke_portal_grants(name, mpath, console)
         store.remove_tree(adir, strict=True)  # the manifest stays when something is left, so the removal can be repeated
         mpath.unlink(missing_ok=True)
-    history.record(f"remove {name}")
+    history.record(f"remove {name}", name)
     console.out(f"Removed {name}.")
     forget(name, console)
 
@@ -178,11 +190,11 @@ def cmd_reset(args, console):
     console.out(f"This deletes the app's private home (its settings and data): {home}")
     console.out("The app, its manifest, its permissions and its menu entry are kept; the next run starts with an empty home.")
     if not args.yes and not console.confirm(f"Reset {name}?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     with store.app_lock(name):
         store.refuse_if_running(name)
         store.remove_tree(home, strict=True)
-    history.record(f"reset {name}")
+    history.record(f"reset {name}", name)
     console.out(f"Reset {name}.")
 
 
@@ -235,7 +247,9 @@ def dir_changes(args, dirs):
         drop = set()
         for spec in args.rm_dir:
             try:
-                entry = grants.normalize_dir(spec, Path.home(), Path.cwd())
+                # not checked against the policy: a grant it now refuses must still be removable
+                entry = grants.normalize_dir(resolved_dir(spec, Path.home(), Path.cwd()), Path.home(), Path.cwd(),
+                                             check=False)
             except manifest.ManifestError as e:
                 raise Abort(f"--rm-dir {spec}: {e}") from e
             drop.add(entry.partition(":")[0])
@@ -273,20 +287,26 @@ def cmd_perms(args, console):
     name = manifest.check_name(args.app)
     if not store.manifest_path(name).is_file():
         raise Abort(f"unknown app '{name}'")
-    m = manifest.load(store.manifest_path(name))
+    m = manifest.load(store.manifest_path(name), lenient=True)  # a refused grant can be shown and removed
     p = m.permissions
+    refused = manifest.refused(m)  # saved by an earlier appjail: the app does not start until all are removed
+    for _key, _entry, reason in refused:
+        console.warn(f"{reason}; the app does not start with it")
+    if refused and not args.rm_refused:
+        console.warn(f"`appjail perms {name} --rm-refused` removes what is refused")
+    kept = manifest.without_refused(m) if args.rm_refused else m  # the other options apply to this
     changes = flag_changes(args)
-    dirs = dir_changes(args, p.dirs)
-    if dirs != p.dirs:
+    dirs = dir_changes(args, kept.permissions.dirs)
+    if dirs != kept.permissions.dirs:
         changes["dirs"] = dirs
-    bus_and_portal_changes(args, p, changes)
-    env = env_from_args(m.env, args.set_env, args.unset_env)
-    if not changes and env == m.env:
+    bus_and_portal_changes(args, kept.permissions, changes)
+    env = env_from_args(kept.env, args.set_env, args.unset_env)
+    if not changes and kept == m and env == m.env:
         console.out(f"{name} permissions")
         for label, text in (*permission_lines(p), *env_lines(m.env)):
             console.kv("  " + label, text, width=10)
         return
-    new = replace(m, permissions=replace(p, **changes), env=env)
+    new = replace(m, permissions=replace(kept.permissions, **changes), env=env)
     manifest.validate(new)
     if new.permissions.network != p.network or new.permissions.network_host != p.network_host:
         require_network_isolation(new.permissions)
@@ -297,9 +317,9 @@ def cmd_perms(args, console):
         console.warn(ENV_IN_CLEAR)
     warn_new_grants(console, p, new.permissions)
     if not args.yes and not console.confirm("Save these permissions?"):
-        raise Abort("cancelled")
-    manifest.dump(store.manifest_path(name), new)
-    history.record(f"permissions {name}")
+        raise Abort("canceled")
+    save_manifest(name, m, new)  # unless another command changed it during the confirmation
+    history.record(f"permissions {name}", name)
     console.out("Saved. The pinned release is unchanged.")
     if new.permissions.schemes != p.schemes:
         refresh_schemes(name, console)

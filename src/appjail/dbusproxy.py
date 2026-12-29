@@ -14,7 +14,6 @@ With the `accessibility` permission the app also gets the accessibility bus (AT-
 
 import os
 import re
-import select
 import shutil
 import subprocess
 import tempfile
@@ -128,6 +127,9 @@ DBUS_SEND = "/usr/bin/dbus-send"
 _STRING = re.compile(r'^\s*string "([^"\\]*)"\s*$', re.MULTILINE)
 
 
+NO_OWNER = "org.freedesktop.DBus.Error.NameHasNoOwner"
+
+
 def bus_owners(bus, wanted=None, timeout=5.0):
     """{well-known name: unique name of its owner} of the session bus at `bus`, read with `dbus-send` outside any jail: of
     every name, or of those `wanted(name)` accepts (one call per name, so only the names the check needs are asked)."""
@@ -151,9 +153,15 @@ def bus_owners(bus, wanted=None, timeout=5.0):
         if name.startswith(":") or not grants.DBUS_NAME_RE.fullmatch(name) or (wanted and not wanted(name)):
             continue
         r = call("GetNameOwner", f"string:{name}")
-        found = _STRING.findall(r.stdout) if r.returncode == 0 else []
-        if found:  # a name can lose its owner between the two calls
-            owners[name] = found[0]
+        if r.returncode != 0:
+            if NO_OWNER in r.stderr:  # it lost its owner between the two calls
+                continue
+            # a timeout or another error says nothing about the owner: the check cannot be made, so it fails
+            raise RunError(f"cannot check who owns {name}: " + (r.stderr.strip().splitlines() or ["?"])[-1])
+        found = _STRING.findall(r.stdout)
+        if not found:
+            raise RunError(f"cannot check who owns {name}: unexpected answer from the bus")
+        owners[name] = found[0]
     return owners
 
 
@@ -161,9 +169,10 @@ def check_owners(perms, bus, owners=bus_owners):
     """Refuse to start when a granted, unconfined name is owned by the process that owns a refused one: through the proxy
     it would reach that process's refused objects. Only the owners at launch are seen (docs/understand/desktop/dbus.md)."""
     # An owned name is checked too: the proxy's own policy includes talking to whoever owns the name now, and that
-    # reaches every object of its connection, like an unconfined talk name.
+    # reaches every object of its connection, like an unconfined talk name. That holds when the name is also a
+    # confined talk name: --own outranks the confinement.
     owned = list(perms.dbus_own)
-    granted = talk_names(perms) + [n for n in owned if n not in perms.dbus_filter]
+    granted = list(dict.fromkeys(talk_names(perms) + owned))
     if not granted:
         return
 
@@ -202,7 +211,7 @@ _ADDRESS = re.compile(r'^\s*string "(unix:path=[^"\\]*)"\s*$', re.MULTILINE)
 def a11y_bus(host_env, timeout=5.0):
     """Path of the accessibility bus socket: AT_SPI_BUS_ADDRESS when the user's session has it, else what the session bus
     answers to `org.a11y.Bus.GetAddress` (which starts the bus when it is not running), asked outside any jail.
-    Only `unix:path=` addresses are accepted. Raises RunError when there is none: the grant cannot be honoured."""
+    Only `unix:path=` addresses are accepted. Raises RunError when there is none: the grant cannot be honored."""
     address = host_env.get("AT_SPI_BUS_ADDRESS", "")
     if not address:
         session = host_bus(host_env)
@@ -270,31 +279,32 @@ class _Proxy:
         if not runtime_dir:
             raise RunError("the D-Bus proxy needs XDG_RUNTIME_DIR")
         self.dir = Path(tempfile.mkdtemp(prefix="appjail-", dir=runtime_dir))
-        read_fd, write_fd = os.pipe()
-        filter_fd = seccomp.open_fd(False)
-        try:
+        read_fd = write_fd = filter_fd = None
+        try:  # every allocation inside: a pipe or a filter that cannot be made leaves nothing behind (no descriptor left)
+            read_fd, write_fd = os.pipe()
+            filter_fd = seccomp.open_fd(False)
             argv = [jail.find_bwrap(), *_argv(bus, self.dir, self._rules(), write_fd, self.identity, filter_fd)]
             self.proc = self._popen(argv, pass_fds=(write_fd, filter_fd), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env={"PATH": "/usr/bin:/bin"},
                                     start_new_session=True)
             os.close(write_fd)
             write_fd = None
-            ready, _, _ = select.select([read_fd], [], [], READY_TIMEOUT)
-            if not ready or not os.read(read_fd, 1):
+            if not jail.readable(read_fd, READY_TIMEOUT) or not os.read(read_fd, 1):
                 detail = ""
                 if self.proc.poll() is not None:
                     detail = ": " + self.proc.stderr.read().decode("utf-8", "replace").strip()[:300]
                 raise RunError("the D-Bus proxy did not start" + detail)
         except BaseException:
-            os.close(read_fd)
+            if read_fd is not None:
+                os.close(read_fd)
             self._stop()
             raise
         else:
             self._read_fd = read_fd
         finally:
-            if write_fd is not None:
-                os.close(write_fd)
-            os.close(filter_fd)
+            for fd in (write_fd, filter_fd):
+                if fd is not None:
+                    os.close(fd)
         return str(self.dir / "bus")
 
     def _stop(self):

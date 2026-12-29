@@ -4,7 +4,7 @@
 """src/appjail/gui/drawn.zip: the window's own images drawn ahead of time, at every scale in drawn.SCALES.
 
 The list is not written by hand: the real window is built at each scale, in both palettes, with a stand-in of every
-colour, the update dot and the file chooser, and every image it asks drawn.image for is drawn and stored. Run it in
+color, the update dot and the file chooser, and every image it asks drawn.image for is drawn and stored. Run it in
 the guest, with an X server (Xvfb is started when DISPLAY is unset):
 
     python3 tests/drawn_images.py --write    rewrite the archive
@@ -14,10 +14,8 @@ tests/test_gui_drawn.py checks the archive is current."""
 
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
-import time
 import zipfile
 import zlib
 from pathlib import Path
@@ -45,7 +43,7 @@ def asked_at(scale):
         window = app.App(root, dark=False, state_path=Path(os.environ["APPJAIL_DATA_DIR"]) / "gui.json")
         window.theme.apply(True)
         hues = {}
-        for i in range(1000):  # a name for each stand-in colour
+        for i in range(1000):  # a name for each stand-in color
             hues.setdefault(icons.stand_in_hue(f"app{i}"), f"app{i}")
             if len(hues) == len(icons.STAND_IN_HUES):
                 break
@@ -125,10 +123,10 @@ def with_display(work):
     if os.environ.get("DISPLAY"):
         return work()
     num = f":{600 + os.getpid() % 300}"
-    proc = subprocess.Popen(["Xvfb", num, "-screen", "0", "1366x768x24", "-nolisten", "tcp"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sys.path.insert(0, str(ROOT))
+    from tests.xvfb import start_xvfb
+    proc = start_xvfb(num[1:], "1366x768")
     try:
-        time.sleep(1)
         os.environ["DISPLAY"] = num
         return work()
     finally:

@@ -6,8 +6,10 @@
 import pytest
 
 from appjail import cli, grants, manifest, runtimejail, store
+from appjail.console import Abort
 from appjail.errors import RunError
 from appjail.manifest import Manifest, ManifestError
+from appjail.permargs import env_from_args
 
 from .helpers import (
     FAKE_APPIMAGE,
@@ -98,10 +100,11 @@ def test_user_env_reaches_the_jail(sandbox, runtime):
 @pytest.mark.parametrize("display", sorted(manifest.DISPLAYS))
 def test_every_name_appjail_sets_is_refused_in_env(sandbox, runtime, display):
     """ENV_REFUSED must name every variable the jail sets, whatever the permissions, or [env] could override one."""
-    kw = build(sandbox, runtime, display=display, portals=True, dbus_filter=("org.example.App",))
+    kw = build(sandbox, runtime, display=display, portals=True, dbus_filter=("org.example.App",), accessibility=True)
     kw["host_env"]["TZ"] = "UTC"
     args = runtimejail.runtime_args(**kw, dbus_socket=sandbox / "bus", portal_docs=sandbox / "doc",
-                                    audio_sockets=(sandbox / "pw", sandbox / "pulse"))
+                                    audio_sockets=(sandbox / "pw", sandbox / "pulse"), a11y_socket=sandbox / "a11y")
+    assert "AT_SPI_BUS_ADDRESS" in setenv(args)
     assert set(setenv(args)) - set(grants.ENV_REFUSED) == set()
 
 
@@ -195,3 +198,10 @@ def test_the_changes_name_what_was_added_changed_and_removed():
     lines = env_changes((("KEEP", "1"), ("MOVE", "a"), ("GONE", "x")), (("KEEP", "1"), ("MOVE", "b"), ("NEW", "2")))
     assert lines == [("env", "+ NEW=2"), ("env", f"MOVE: a {ARROW} b"), ("env", "- GONE")]
     assert env_changes((("A", "1"),), (("A", "1"),)) == []
+
+
+def test_too_many_variables_are_refused_with_the_options():
+    specs = [f"V{i}=x" for i in range(grants.ENV_MAX_ENTRIES + 1)]
+    with pytest.raises(Abort, match="more than"):
+        env_from_args((), specs, (), flag="--env")
+    assert len(env_from_args((), specs[1:], (), flag="--env")) == grants.ENV_MAX_ENTRIES

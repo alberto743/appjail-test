@@ -5,7 +5,10 @@ import contextlib
 import io
 import json
 import os
+import resource
+import signal
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -143,12 +146,41 @@ def test_download_jail_properties(stage):
 # -- private network namespace via pasta -----------------------------------------------------
 
 def test_the_trust_store_of_every_supported_system_is_bound_when_present(monkeypatch):
-    present = {"/etc/ssl", "/etc/pki"}  # Fedora: /etc/ssl/certs is a link into /etc/pki
-    monkeypatch.setattr(jail.os.path, "isdir", lambda d: d in present)
+    links = {"/etc/ssl/certs": "../pki/tls/certs"}  # Fedora: /etc/ssl/certs is a link into /etc/pki
+    present = {"/etc/pki/ca-trust", "/etc/pki/tls/certs", "/etc/ssl/certs", "/etc/ssl/private", "/etc/pki/tls/private"}
+    monkeypatch.setattr(jail.os.path, "exists", lambda p: p in present)
+    monkeypatch.setattr(jail.os.path, "islink", lambda p: p in links)
+    monkeypatch.setattr(jail.os, "readlink", links.__getitem__)
     monkeypatch.setattr(jail, "find_pasta", lambda: None)
     args = jail.etc_args()
-    assert ["--ro-bind", "/etc/pki", "/etc/pki"] == args[args.index("/etc/pki") - 1:args.index("/etc/pki") + 2]
+    triples = [tuple(args[i:i + 3]) for i in range(len(args) - 2)]
+    assert ("--ro-bind", "/etc/pki/ca-trust", "/etc/pki/ca-trust") in triples
+    assert ("--symlink", "../pki/tls/certs", "/etc/ssl/certs") in triples
     assert "/etc/ca-certificates" not in args
+    assert not any("private" in a or a in ("/etc/ssl", "/etc/pki") for a in args)  # the keys stay outside
+
+
+@integration
+def test_a_helper_jail_reads_the_trust_store_and_not_the_private_keys():
+    """Run on each guest: the CA bundle the system's OpenSSL uses is readable, the key folders are absent."""
+    # every file of the default locations OpenSSL names, loaded one by one (a directory's certificates are otherwise
+    # only loaded when a peer needs them, so get_ca_certs() of a default context lists none on Fedora)
+    script = ("import os, ssl\n"
+              "p = ssl.get_default_verify_paths()\n"
+              "d = p.openssl_capath\n"
+              "files = [p.openssl_cafile] + ([os.path.join(d, n) for n in os.listdir(d)] if os.path.isdir(d) else [])\n"
+              "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n"
+              "for f in files:\n"
+              "    try:\n"
+              "        ctx.load_verify_locations(cafile=f)\n"
+              "    except (OSError, ssl.SSLError):\n"
+              "        pass\n"
+              "print(len(ctx.get_ca_certs()), any(os.path.exists(k) for k in ('/etc/ssl/private', '/etc/pki/tls/private')))")
+    argv = (["bwrap"] + jail.common_args() + jail.etc_args()
+            + ["--", "/usr/bin/python3", "-I", "-c", script])
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    count, keys = r.stdout.split()
+    assert r.returncode == 0 and int(count) > 0 and keys == "False", r.stderr
 
 
 def test_net_wrap_prefixes_pasta_without_forwarding(monkeypatch):
@@ -309,3 +341,40 @@ def test_new_enough_bwrap_is_accepted(monkeypatch):
     _fake_bwrap(monkeypatch, "bubblewrap 0.10.0\n")
     assert jail.find_bwrap() == "/usr/bin/bwrap"
     jail.find_bwrap.cache_clear()
+
+
+@pytest.mark.parametrize("limit", [100, None])
+def test_a_supervised_group_is_signaled_only_while_its_leader_is_not_reaped(monkeypatch, limit):
+    """A refusal can come after the command ended; once it is reaped its number can be another process's."""
+    seen, killpg = [], os.killpg
+
+    def spy(pgid, signum):
+        seen.append(signum)
+        os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOWAIT | os.WNOHANG)  # raises ChildProcessError once reaped
+        killpg(pgid, signum)
+    monkeypatch.setattr(os, "killpg", spy)
+    argv = [sys.executable, "-c", "print('x' * 1000)"]
+    if limit is None:
+        assert jail.supervise(argv).returncode == 0 and seen == []
+        return
+    monkeypatch.setattr(jail, "tree_usage", lambda _d: (0, 0))
+    with pytest.raises(jail.OutputTooLarge):
+        jail.supervise(argv, max_output=limit)
+    assert seen == [signal.SIGKILL]
+
+
+def test_a_descriptor_past_the_limit_of_select_can_be_waited_for():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1100:
+        pytest.skip("the hard limit of open files is too low")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1100), hard))
+    held = []
+    try:
+        while not held or held[-1] < 1024:
+            held.append(os.open("/dev/null", os.O_RDONLY | os.O_CLOEXEC))
+        done = jail.supervise([sys.executable, "-c", "print('ok')"])
+        assert done.returncode == 0 and done.stdout == "ok\n"
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
