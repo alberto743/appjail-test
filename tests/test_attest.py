@@ -169,7 +169,9 @@ def runner_returning(rc=0, out="[]", err=""):
     return run
 
 
-def test_verify_runs_gh_in_the_jail_with_the_bundles_and_cleans_up(fake_gh, tmp_path):
+def test_verify_runs_gh_in_the_jail_with_the_bundles_and_cleans_up(fake_gh, tmp_path, monkeypatch):
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        monkeypatch.setenv(name, "host-secret-token")
     subject = tmp_path / "f"
     subject.write_bytes(b"x")
     run = runner_returning(out=json.dumps([result()]))
@@ -178,7 +180,8 @@ def test_verify_runs_gh_in_the_jail_with_the_bundles_and_cleans_up(fake_gh, tmp_
     args = run.calls[0]
     assert "--share-net" in args and args[args.index("--bundle") + 1] == "/bundle.jsonl"
     assert args[args.index("--repo") + 1] == "o/App" and "--unshare-all" in args
-    assert "GITHUB_TOKEN" not in args and not any("secret" in str(a) for a in args)
+    assert "--clearenv" in args and "GITHUB_TOKEN" not in args and not any("host-secret-token" in str(a) for a in args)
+    assert args[args.index("GH_TOKEN") + 1] == "unused"  # gh wants one to be set
     assert list(store.staging_root().iterdir()) == []
 
 
@@ -280,6 +283,22 @@ def test_tier_1_app_refuses_an_attestation_that_does_not_verify(h):
     code, c = run_update(h, FakeClient(release_=release2(), bundles=[BUNDLE]), fake_verify(ok=False))
     assert code == 1 and "EVIDENCE DOWNGRADE" in c.text and "signature invalid" in c.text
     assert path.read_text() == before
+
+
+def test_tier_1_app_updates_from_an_asset_without_a_digest_whose_download_verifies(h):
+    # no GitHub digest to look the attestation up by: the downloaded bytes are looked up and verified instead
+    path = tier1_app(h)
+    client = FakeClient(release_=release2(sha=""), bundles=[BUNDLE], attestation=False)
+    code, _c = run_update(h, client, fake_verify(), answers=("y", "y"))
+    assert code == 0 and manifest.load(path).version == "v2.0" and manifest.load(path).evidence_tier == 1
+    assert ("attestation_bundles", "o/App", hashlib.sha256(NEW_IMAGE).hexdigest()) in client.calls
+
+
+def test_tier_1_app_refuses_an_asset_without_a_digest_whose_download_has_no_attestation(h):
+    path = tier1_app(h)
+    before = path.read_text()
+    code, c = run_update(h, FakeClient(release_=release2(sha=""), attestation=False), fake_verify(), answers=("y", "y"))
+    assert code == 1 and "EVIDENCE DOWNGRADE" in c.text and path.read_text() == before
 
 
 def test_tier_1_app_updates_when_the_new_release_verifies(h):
