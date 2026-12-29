@@ -19,9 +19,9 @@ things:
 compositor.
 
 **Decision.** Every app with a window talks to the compositor through `wlproxy.py`, in a jail of its own (no network, no
-home, the seccomp filter, Landlock), started by `wayland.FilteringProxy` as `xdg-dbus-proxy` is started for D-Bus. The
-proxy sits in front of the restricted socket when the compositor makes one, else in front of the compositor's own.
-It:
+home, the seccomp filter, and Landlock where the kernel has it), started by `wayland.FilteringProxy` as `xdg-dbus-proxy`
+is started for D-Bus. The proxy sits in front of the restricted socket when the compositor makes one, else in front of
+the compositor's own. It:
 
 1. **hides** every global that is privileged or unknown (`wayland.privileged`), as it is announced, also later in the
    session, and drops `global_remove` for a name it never showed;
@@ -32,8 +32,10 @@ It:
    connection ends with a protocol error, and `run` prints a warning;
 4. **drops** `gtk_surface1.present`, `gtk_surface1.request_focus` and `gtk_shell1.notify_launch`, the requests that let
    a client take the keyboard focus;
-5. **fails closed**: a malformed message, or file descriptors cut off or piling up without a message, ends that client's
-   connection, never the proxy or the app's other connections;
+5. **fails closed**: a malformed message, an object id given again while its object lives, or file descriptors cut off
+   or piling up without a message, ends that client's connection, never the proxy or the app's other connections. The
+   file descriptors that came with the refused bytes are closed, and a protocol error never carries those of an event
+   still incomplete;
 6. **stays small**, whatever the app sends: what waits for a slow peer is bounded per direction (4 MiB and 256 file
    descriptors, after which the sender is not read until the peer takes some), a connection tracks at most 4096 of the
    objects it decodes, and a name from the wire that a log line carries is cut to 64 printable characters. A proxy that
@@ -71,16 +73,26 @@ the Python proxy.
       is then closed.
     - When the compositor posted a protocol error and closed while the client kept writing, the client's next request
       could not be written (`EPIPE`). The pair then ended with the error still unread in the proxy's socket, so the
-      client never learnt why. Now a failed write counts as the end of that side: what it sent before going is read,
+      client never learned why. Now a failed write counts as the end of that side: what it sent before going is read,
       filtered as ever, and passed on, the error included. When the proxy refuses a client itself, its error stays the
       last thing the client gets.
+- **A review of the code** (CodeRabbit) found more of the same kind, fixed in both implementations with tests that run
+  each:
+    - A compositor whose queue of new connections was full made the proxy's connect wait, and every client with it. The
+      connect no longer waits: that client is refused, with a warning.
+    - The proxy wrote to the open end of an ended pair after its 2 seconds when the event came just before they ran
+      out; it no longer does.
+    - The proxy said it was ready before it watched its listener and its pipe, so a failure there looked like a proxy
+      that stopped later. A C++ prototype whose log could no longer be read was ended by `SIGPIPE`; its log now fails
+      quietly, as the Python one does.
 
 **Consequences.**
 
 - Apps with a window run on KWin, Cinnamon 6.8, Wayfire, Cage and Weston without `full_wayland`. A KDE app loses its
   global menu (`org_kde_kwin_appmenu_manager` stays hidden: it would let the app make the shell call another app's
   menu, and an app without a session bus cannot publish one anyway).
-- An app that binds a hidden global loses the feature it gave, not its window.
+- An app that looks for a hidden global does not find it, and loses that feature, not its window. One that binds a name
+  it was never shown ends its own connection (point 3 above).
 - `wp_drm_lease_device_v1` is hidden, and is now classified as privileged (kind "devices").
 - `gtk_shell1` keeps its window hints but loses its focus requests. `set_dbus_properties` and `set_a11y_properties`
   remain an accepted limit ([the allow list](wayland-allowlist.md)).

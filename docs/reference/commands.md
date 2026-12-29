@@ -1,8 +1,8 @@
 # Commands
 
 Every command and option of `appjail`, as `appjail COMMAND --help` lists them. Everything after `--` on the command line
-belongs to the app (`appjail run lagrange -- --help`). Commands that change or delete something ask first; the answer
-defaults to No.
+belongs to the app (`appjail run lagrange -- --help`). Commands that change or delete something ask first, and the
+answer defaults to No; the exceptions are listed in [Output](output.md) under "Confirmations".
 
 ## Installing and removing
 
@@ -30,7 +30,7 @@ appjail add --url URL [options]
 | `--dbus NAME` | let the app talk to this session-bus name through the filtering proxy; repeatable |
 | `--dbus-own NAME` | let the app own this session-bus name; repeatable |
 | `--portal NAME` | also allow this privileged portal interface (needs `--allow portals`); repeatable |
-| `--scheme SCHEME` | offer the app as a handler of this URL scheme (stored in lower case, never `file`); repeatable. The menu entry made by `--desktop` or `desktop` registers it |
+| `--scheme SCHEME` | offer the app as a handler of this URL scheme (stored in lower case, never `file`); repeatable. The menu entry made by `--desktop` or `desktop` registers it if the app's own entry declares it |
 | `--env NAME=VALUE` | set an environment variable of the app, in the manifest's `[env]` (plain text: no secrets); repeatable. The same names are refused as for `perms --set-env` |
 | `--audio-mode pipewire\|pulse` | with `--allow audio`: the private graph (default) or the host's Pulse socket |
 | `--display none\|wayland\|xwayland\|xwayland-rootful` | the display mode (default `wayland`) |
@@ -47,7 +47,10 @@ An option that does not apply to the chosen source is refused, never ignored.
 
 ### `remove`
 
-`appjail remove APP [--yes]`: delete the app, its private home, its menu entry, and its portal grants and decisions.
+`appjail remove APP [--yes]`: delete the app, its private home and its menu entry, and try to delete its portal
+grants and decisions: when the portal services do not answer, the removal goes on and says which step failed (also for
+an app that no longer has `portals`, which may have had it before); `appjail portals APP --revoke-all` retries both
+later.
 Directories the app made unreadable are opened up first; if anything cannot be deleted the command fails, names the path
 and keeps the manifest, so it can be repeated. Refused while the app runs: close it first.
 
@@ -69,7 +72,7 @@ close it first. Document-portal grants are kept (`appjail portals APP` lists and
 |---|---|
 | `--dir PATH[:ro\|:rw]` | grant this directory for this run only; repeatable |
 | `--file PATH[:ro\|:rw]` | bind only this file for this run, read-only unless `:rw`, and pass its path in the jail to the app; repeatable. For a file whose name ends in `:rw` or `:ro`, write the mode yourself (`x:rw:ro`) |
-| `--raw` | for this run only, give the app your terminal as it is, as the `raw_terminal` permission does for every run: without it, when the app's output goes to a terminal, the app gets no input and its output is cleaned of control sequences |
+| `--raw` | for this run only, give the app your terminal as it is, as the `raw_terminal` permission does for every run: without it, an input that is a terminal is closed (one from a pipe or a file is kept) and output that goes to a terminal is cleaned of control sequences |
 | `--unfiltered-wayland` | for this run only, give the app the compositor's Wayland socket without the [filtering proxy](../understand/desktop/wayland.md): every global the socket lists is visible and no request is dropped. For debugging; it is not a permission and is never saved |
 | `--verbose` | also print what this run sets up: the Wayland globals hidden from the app, the versions capped and the requests dropped |
 
@@ -111,7 +114,8 @@ after and ask before saving.
 ### `portals`
 
 `appjail portals APP [--revoke DOC_ID]... [--revoke-all] [--yes]`: list the files the app was given through the document
-portal, or revoke one or all of them.
+portal, or revoke one or all of them. It also works for an app that is no longer installed, to take back what a failed
+cleanup of `remove` left: `--revoke-all` then also forgets the portal decisions remembered for that name.
 
 ### `history`
 
@@ -140,7 +144,7 @@ installed while the app runs: that app is reported as failed, and a candidate in
 | `--quarantine DAYS` | days a new release must wait after it was first seen (default 7; 0 = none) |
 | `--file PATH` | an app installed from a file: replace it with this AppImage (needs `APP`) |
 | `--sha256 HEX` | URL and file apps: the publisher's hash for the new content, which keeps or earns tier 4 (needs `APP`) |
-| `--verify` | URL apps: at the end of the quarantine, download the file again and compare it with the candidate |
+| `--verify` | URL apps: download the file again and compare it with the candidate; the candidate is still installed only at the end of its quarantine |
 | `--pattern GLOB` | GitHub apps: the file-name pattern that selects the release asset from now on; saved once it selects a file of the latest release (needs `APP`) |
 | `--allow-private-redirects` | URL apps: also follow redirects to private network addresses, for this run (needs `APP`) |
 
@@ -173,7 +177,7 @@ registers the granted `schemes` that the app's own entry declares.
 | Command | Effect |
 |---|---|
 | `appjail index add NAME --url URL` or `--file FILE` | add a catalog source (an https URL, or a local file); `--allow-private-redirects` with `--url` |
-| `appjail index remove NAME` | remove a source you added (`appjail-db` cannot be removed) |
+| `appjail index remove NAME` | remove a source you added (`appjail-db` cannot be removed; a source an appjail before 0.3 let you register under that name can, and with it the catalogs kept under that name: the next update fetches the built-in again) |
 | `appjail index update [NAME] [--commit COMMIT] [--allow-private-redirects]` | refresh one source or all; `--commit` (40 hex digits, `appjail-db` only) fetches that commit |
 | `appjail index rollback [NAME]` | go back to the previous catalog of a source (default `appjail-db`); can itself be rolled back |
 | `appjail index status [--json]` | the sources, their revisions, commits and update times |
@@ -196,6 +200,7 @@ registers the granted `schemes` that the app's own entry declares.
 
 ## Exit status
 
-0 on success, 1 on an error, a refusal or a cancelled confirmation (and for `update`, when any app was blocked, failed
-or not checked), 2 for a usage error, 130 after Ctrl-C. Once an app has started, `run` and `open` return the app's own
-status.
+0 on success, 1 on an error, a refusal or a canceled confirmation (and for `update`, when any app was blocked, failed
+or not checked; an update you declined is not an error, so it gives 0), 2 for a usage error, 130 after Ctrl-C. Once an
+app has started, `run` and `open` return the app's own status. Links handed to an app that is already running give 0
+once they are written to its relay, whatever the app does with them.

@@ -39,17 +39,24 @@ version control.
 - **Strict schema.** An unknown key, a wrong type, a control character, a malformed hash, URL or date, or a name that
   does not match the file name makes the manifest invalid; appjail refuses to use it rather than guess. Keys that do not
   belong to the source's kind (an owner id on a URL app) are refused too.
-- **Permissions default to denied.** A missing key in `[permissions]` means no; the writer always records the main
-  switches explicitly, so a manifest shows what was decided.
+- **A grant refused later stays removable.** A folder, a D-Bus name, a portal interface, a URL scheme or a variable of
+  `[env]` that an earlier appjail accepted may be refused by a later one. The manifest still loads for the commands that
+  show or remove grants (`perms`, `list`, `remove`, the window): `perms` names each such entry and the option that
+  removes it (`--rm-...`, `--unset-env`). A launch, an update and any other save refuse it, so the app does not start
+  until it is removed.
+- **Permissions default to denied.** A missing switch or list in `[permissions]` means no; the writer always records the
+  main switches explicitly, so a manifest shows what was decided. The other keys have defaults of their own: a missing
+  `display` means `wayland` (the window every app gets), a missing `audio_mode` `pipewire`, a missing limit no limit.
 - **Environment.** An optional `[env]` table gives the app variables it needs to start, set by `add --env` or
   `perms --set-env`. It is data like the rest: names
   appjail sets itself and code-loading hooks are refused, and updates never change it
   ([decision](../../decisions/isolation/environment.md)).
 - **Written by appjail, last.** The writer is deterministic and atomic (a temporary file renamed over the old one), and
   refuses to write an invalid manifest. On install and update it is written after the image and the tree are in place,
-  so a failure never leaves a manifest that points at nothing.
-- **Recorded.** Every change appjail makes is committed to a local git repository in the configuration directory, and
-  `run` warns when a manifest was changed outside appjail.
+  and a step that fails before that is rolled back, so a failure does not leave a manifest that points at nothing. A
+  process killed in the middle gets no rollback ([the limits](../updates/history.md#limits)).
+- **Recorded.** Every change appjail makes is committed to a local git repository in the configuration directory, where
+  one can be kept (see Limits), and `run` warns when a manifest was changed outside appjail.
 
 You may edit a manifest by hand; the next command reads it with the same checks, `run` reports that it changed, and
 `appjail history` shows what appjail itself recorded.
@@ -64,6 +71,8 @@ You may edit a manifest by hand; the next command reads it with the same checks,
 
 - The manifest sits where any process of yours can write. The history detects a change appjail did not make; it does
   not prevent it, and a process that also rewrites the history repository is not detected.
+- The history is best effort: without `git`, or when the configuration directory has no repository of its own and is
+  inside another one, there is none, and `run` cannot tell that a manifest changed.
 
 ## References
 

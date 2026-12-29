@@ -21,8 +21,8 @@ Granted with `--allow NAME` (at `add` or with `perms`) and taken back with `--de
 | `linger` | off | nothing; the jail lasts until every process in it has exited ([process lifetime](../understand/isolation/lifetime.md)) | `/usr/bin/python3`; refused without it | no |
 | `full_wayland` | off | the privileged Wayland interfaces the compositor lists, and those appjail does not know, which the filtering proxy otherwise hides (the version caps and the dropped focus requests stay) | | yes |
 | `devel` | off | debuggers and tracers: `ptrace` and the one `personality` value `ADDR_NO_RANDOMIZE` are allowed in the jail; `perf_event_open` stays refused ([seccomp](../understand/isolation/seccomp.md), [debugging](../decisions/isolation/debugging.md)) | | yes |
-| `raw_terminal` | off | your terminal as it is: without it, when the app's output goes to a terminal, appjail gives the app no input and cleans its output of control sequences ([untrusted text](../understand/acquisition/untrusted-text.md#limits)). With it, the app sees your terminal and a validated `TERM` | | yes |
-| `accessibility` | off | the accessibility bus (AT-SPI) behind a second `xdg-dbus-proxy` of its own, as `AT_SPI_BUS_ADDRESS`: the app's window becomes readable by screen readers, magnifiers and on-screen keyboards; the app can only register itself and send its own events and key events ([D-Bus](../understand/desktop/dbus.md#the-accessibility-bus)) | `xdg-dbus-proxy`, `dbus-send` and an accessibility bus (`at-spi2-core`); refused without them | yes |
+| `raw_terminal` | off | your terminal as it is: without it, appjail closes the app's input when that is a terminal, and cleans the output that goes to one of control sequences ([untrusted text](../understand/acquisition/untrusted-text.md#limits)). With it, the app sees your terminal and a validated `TERM` | | yes |
+| `accessibility` | off | the accessibility bus (AT-SPI) behind a second `xdg-dbus-proxy` of its own, as `AT_SPI_BUS_ADDRESS`: the app's window becomes readable by screen readers, magnifiers and on-screen keyboards; the app can register itself, send its own events and key events (false ones too, to a screen reader that listens), see which assistive tools listen and for what, and count the other connections, and nothing else ([D-Bus](../understand/desktop/dbus.md#the-accessibility-bus)) | `xdg-dbus-proxy`, `dbus-send` and an accessibility bus (`at-spi2-core`); refused without them | yes |
 
 ## Values
 
@@ -50,7 +50,9 @@ others) removes one.
 | `schemes` | URL schemes the app is offered as a handler of, and the relay that delivers links to it while it runs (at most 16, lower case, never `file`; needs `/usr/bin/python3`) | `--add-scheme`, `--rm-scheme` | `--scheme` |
 
 Directory entries are checked against the [paths that can never be granted](../guide/files.md#what-cannot-be-granted)
-when they are given and again, on the folder really opened, at every start.
+when they are given and again, on the folder really opened, at every start. A typed path (`--dir`, `--add-dir`,
+`--file`, and `open`) is made absolute against the current folder; one with `..` in it is first resolved through its
+links, since `link/..` is the folder around the link's target, not around the link.
 
 ## For one run
 

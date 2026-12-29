@@ -110,7 +110,7 @@ What the table shows:
    still lists the layer shell, the Plasma shell, output management, screen power, brightness, screen edges, virtual
    desktops and the lock keys; the clipboard read that still worked there used `wl-paste`'s fallback, a window with the
    keyboard focus, which is the ordinary path. KWin guards the rest by other means (it does not advertise screen capture
-   or fake input to an unauthorised client).
+   or fake input to an unauthorized client).
 3. **GNOME (Mutter and GNOME Shell, 48.7, 50.1 and 51.1)**: no security context, and no privileged capability on the
    socket: none of the three works, and the only privileged-looking global is keyboard-shortcuts inhibit.
 4. **Wayfire, Cage**: no security context, and the full socket allows clipboard reads and typing (Cage and Wayfire 0.10
@@ -186,7 +186,7 @@ What the table shows:
       `zwp_idle_inhibit_manager_v1` (allowed) already does while a window is visible: kept, as an accepted limit with
       idle notification. Hidden since December 2026, when the proxy let KWin apps run without `full_wayland`
       ([decision](../decisions/desktop/wayland-allowlist.md)).
-    - **`kde_output_device_v2`, its registry and `wp_color_manager_v1`** give EDID, serial numbers and the colour
+    - **`kde_output_device_v2`, its registry and `wp_color_manager_v1`** give EDID, serial numbers and the color
       profile of the outputs, a hardware fingerprint without control: accepted limits.
     - The other allowed globals act on the client's own surfaces, behind a focus, a serial or a token, or describe
       outputs. `RATIONALE` in `wayland.py` records this for every one of them and where the protocol was read.
@@ -210,7 +210,7 @@ What the table shows:
       KWin ("not implemented") and Hyprland ("use prime instead"): tried live. Own buffers only.
     - **`hyprland_surface_manager_v1`**: opacity and visible region of the client's own surface (the XML and Hyprland's
       code).
-    - **`frog_color_management_factory_v1`** (KWin): colour management of the client's own surface, and an event with
+    - **`frog_color_management_factory_v1`** (KWin): color management of the client's own surface, and an event with
       the preferred metadata of its output.
     - **`gtk_primary_selection_device_manager`, `gtk_text_input_manager`** (Muffin): the selection is offered only to
       the client with the keyboard focus, text input follows the focus, as the `zwp_` versions.
@@ -332,7 +332,8 @@ and is unaffected by hiding data-control. What the KWin refusal prevents is an a
 
 ## Results: the filtering proxy on these compositors
 
-*(2026-12-05 and 06; raw data `proxy-*.json` from `tests/compositors/proxy.py` and `proxy-synth-*.json` from
+*(2026-12-05 and 06, `proxy.py` on Debian 13 again on 2026-12-29; raw data `proxy-*.json` from
+`tests/compositors/proxy.py` and `proxy-synth-*.json` from
 `tests/compositors/synth.py`; the tables come from `tests/compositors/proxy_report.py`.)*
 
 The [filtering proxy](../decisions/desktop/wayland-proxy.md) sits in front of the socket an app would get (the
@@ -348,7 +349,11 @@ What each column says:
 - **Passes:** the registry matches, and weston-simple-shm, a GTK 3 window, a Qt 6 window and a rootless Xwayland work
   through it (a client that fails straight on the same socket is not held against the proxy: Cage and Wayfire keep
   `xwayland_shell_v1` for their own Xwayland); a bind to the real name of a hidden global ends only that connection with
-  a protocol error; capture (`grim`) and typing (`wtype`) fail.
+  a protocol error; capture (`grim`) and typing (`wtype`) fail. Where focus was tried, no window may steal it. The
+  clipboard fallback, the synthetic clients and the round trips are not judged here: they are reported on their own.
+  Each risky check has a compositor of its own, and "–" means that one could not be made. The Debian 13 rows were
+  measured that way on 2026-12-29. In the older runs on Ubuntu, Muffin and Cinnamon had ended before `wayland-info` and,
+  for C++, before the attacks: they say nothing there.
 - **Guessed bind:** that error, where the compositor has a hidden global to guess.
 - **Focus:** two windows of one client on `gtk_shell1`'s compositors, one of them trying to take the keyboard focus
   from the other with `present` (timestamp 0 and the current time) and with `notify_launch` plus `request_focus`.
@@ -356,7 +361,7 @@ What each column says:
   the proxy it **keeps** it on both implementations. This closes the accepted limit of the earlier tables.
 - **Attacks that worked:** `clipboard` on Cage, KWin and Plasma (and Cinnamon on Fedora) is `wl-paste`'s fallback, a
   window that takes the keyboard focus, the ordinary path to the clipboard, not the proxy's to stop: data-control is not
-  visible there.
+  visible there. "Untested": no other client could fill the clipboard, for instance on a seat without a keyboard.
 - **Synthetic clients as straight:** four clients at once draw 40 frames each into shm buffers of a memfd pool (file
   descriptors), a `gtk_surface1` id released and reused for a `wl_surface` (its `frame` has the opcode of `present`)
   still gets frames, the compositor's own protocol error arrives unchanged, 4 KiB messages pass, 24 connections open
@@ -367,18 +372,18 @@ What each column says:
 
 | Compositor | Hidden | Capped | Passes (Python / C++) | Guessed bind | Focus: straight → proxied | Attacks that worked | Synthetic clients as straight | Sync round trip µs: straight / Python / C++ |
 |---|---:|---:|---|---|---|---|---|---|
-| weston | 3 | 0 | yes / yes | yes | – | none | yes | 19.1 / 42.8 / 33.1 |
+| weston | 3 | 0 | yes / yes | yes | – | clipboard untested | yes | 19.1 / 42.8 / 33.1 |
 | sway | 0 | 0 | yes / yes | – | – | none | yes | 19.0 / 43.1 / 32.3 |
 | labwc | 0 | 0 | yes / yes | – | – | none | yes | 18.7 / 42.3 / 32.2 |
 | wayfire | 11 | 0 | yes / yes | yes | taken → kept | none | yes (no frames even straight) | 19.2 / 42.8 / 32.5 |
-| cage | 6 | 0 | yes / yes | yes | – | clipboard | yes | 18.9 / 42.4 / 32.2 |
+| cage | 6 | 0 | yes / yes | yes | – | clipboard untested | yes | 18.9 / 42.4 / 32.2 |
 | hyprland | 0 | 0 | yes / yes | – | – | none | yes (no frames even straight) | 18.7 / 43.3 / 32.3 |
-| kwin | 9 | 0 | yes / yes | yes | – | clipboard | yes | 20.7 / 44.7 / 34.6 |
-| mutter | 1 | 0 | yes / yes | yes | taken → kept | none | yes | 21.3 / 45.8 / 35.0 |
-| gnome-shell | 1 | 0 | yes / yes | yes | taken → kept | none | yes | 24.5 / 48.1 / 38.3 |
-| muffin | 0 | 0 | yes / yes | – | taken → kept | none | yes | 21.5 / 45.8 / 35.1 |
+| kwin | 10 | 0 | yes / yes | yes | – | clipboard | yes | 20.7 / 44.7 / 34.6 |
+| mutter | 1 | 0 | yes / yes | yes | taken → kept | clipboard untested | yes | 21.3 / 45.8 / 35.0 |
+| gnome-shell | 1 | 0 | yes / yes | yes | taken → kept | clipboard untested | yes | 24.5 / 48.1 / 38.3 |
+| muffin | 0 | 0 | yes / yes | – | taken → kept | clipboard untested | yes | 21.5 / 45.8 / 35.1 |
 | cinnamon | 0 | 0 | yes / yes | – | taken → kept | none | yes | 23.7 / 48.5 / 38.8 |
-| plasmashell | 9 | 0 | yes / yes | yes | – | clipboard | yes | 20.9 / 44.2 / 34.2 |
+| plasmashell | 10 | 0 | yes / yes | yes | – | clipboard | yes | 20.9 / 44.2 / 34.2 |
 
 **Ubuntu 26.04**
 
@@ -389,12 +394,12 @@ What each column says:
 | labwc | 0 | 0 | yes / yes | – | – | none | yes | 18.8 / 42.4 / 31.9 |
 | wayfire | 12 | 0 | yes / yes | yes | taken → kept | none | yes | 18.6 / 41.9 / 32.2 |
 | cage | 6 | 0 | yes / yes | yes | – | clipboard | yes | 24.3 / 42.2 / 32.1 |
-| hyprland | 3 | 0 | yes / yes | yes | – | none | compositor broken even straight | 18.7 / 42.5 / – |
+| hyprland | 3 | 0 | yes / – | yes | – | none | yes (no frames even straight); C++: the session ended early | 18.7 / 42.5 / – |
 | kwin | 10 | 0 | yes / yes | yes | – | clipboard | yes | 20.2 / 43.9 / 34.5 |
 | mutter | 1 | 0 | yes / yes | yes | taken → kept | none | yes | 21.2 / 45.3 / 34.8 |
 | gnome-shell | 1 | 0 | yes / yes | yes | taken → kept | none | yes | 24.3 / 48.9 / 37.9 |
-| muffin | 0 | 0 | yes / yes | – | taken → kept | none | yes | 21.6 / 45.5 / 35.3 |
-| cinnamon | 0 | 0 | yes / yes | – | taken → kept | none | yes | 23.7 / 49.1 / 38.6 |
+| muffin | 0 | 0 | – / – | – | taken → kept | none | yes | 21.6 / 45.5 / 35.3 |
+| cinnamon | 0 | 0 | – / – | – | taken → kept | none | yes | 23.7 / 49.1 / 38.6 |
 | plasmashell | 10 | 0 | yes / yes | yes | – | clipboard | yes | 20.3 / 44.6 / 33.6 |
 
 **Fedora 45** (Hyprland and Muffin are not packaged there)
@@ -423,9 +428,9 @@ What the runs found besides:
   run on it. Hyprland 0.55.2 (Debian 13) does neither of those; its headless frame callbacks do not come either, as on
   Wayfire 0.9, to any client.
 - **Muffin and Cinnamon end when `wl-copy` or `wl-paste` connects** (a floating-point exception in Muffin 6.4, as
-  measured before), which is why `proxy.py` runs that check last.
-- **The proxy adds about 13 µs (C++) or 24 µs (Python) to a round trip** on Debian and Ubuntu, from 19–25 µs straight.
-  The proxy's CPU for a whole session of the synthetic clients (1050 round trips, 160 frames, 400 regions, 24
+  measured before), which is why `proxy.py` runs that check on a compositor of its own.
+- **The proxy adds about 13 µs (C++) or 24 µs (Python) to a round trip** on Debian and Ubuntu, from 19–25 µs
+  straight. The proxy's CPU for a whole session of the synthetic clients (1050 round trips, 160 frames, 400 regions, 24
   connections) was 0.02–0.08 s in C++ and 0.05–0.16 s in Python.
 
 ## Results: D-Bus
@@ -497,12 +502,12 @@ times. Eighteen runs (three on each of the six versions) all succeeded; one GNOM
 <!-- generated:mutter_dbus -->
 | Compositor | Distribution | Version | RemoteDesktop: keys typed into another client's window | ScreenCast: a whole frame of the screen |
 | --- | --- | --- | --- | --- |
-| gnome-shell | debian 13 | 48.7-0+deb13u2 | yes (`appjail`) | yes (786432 pixels, 2159 colours) |
-| gnome-shell | fedora 45 | 51.1-1.fc45 | yes (`appjail`) | yes (786432 pixels, 25621 colours) |
-| gnome-shell | ubuntu 26.04 | 50.1-0ubuntu1.5 | yes (`appjail`) | yes (786432 pixels, 499 colours) |
-| mutter | debian 13 | 48.7-0+deb13u1 | yes (`appjail`) | yes (786432 pixels, 427 colours) |
-| mutter | fedora 45 | 51.1-1.fc45 | yes (`appjail`) | yes (786432 pixels, 404 colours) |
-| mutter | ubuntu 26.04 | 50.1-0ubuntu2.5 | yes (`appjail`) | yes (786432 pixels, 411 colours) |
+| gnome-shell | debian 13 | 48.7-0+deb13u2 | yes (`appjail`) | yes (786432 pixels, 2159 colors) |
+| gnome-shell | fedora 45 | 51.1-1.fc45 | yes (`appjail`) | yes (786432 pixels, 25621 colors) |
+| gnome-shell | ubuntu 26.04 | 50.1-0ubuntu1.5 | yes (`appjail`) | yes (786432 pixels, 499 colors) |
+| mutter | debian 13 | 48.7-0+deb13u1 | yes (`appjail`) | yes (786432 pixels, 427 colors) |
+| mutter | fedora 45 | 51.1-1.fc45 | yes (`appjail`) | yes (786432 pixels, 404 colors) |
+| mutter | ubuntu 26.04 | 50.1-0ubuntu2.5 | yes (`appjail`) | yes (786432 pixels, 411 colors) |
 <!-- /generated -->
 
 **Cinnamon** (`tests/compositors/cinnamon_dbus.py`, 2026-11-13; raw data `cinnamon-dbus-*.json`). Cinnamon has no
@@ -601,7 +606,7 @@ read another app's clipboard or take over the desktop?". The compositors answer 
 | Model | Compositors | What keeps an app out | What appjail has to do |
 |---|---|---|---|
 | Restricted socket | sway, labwc, Hyprland (0.55) | the compositor hides privileged globals from clients of a security context | use the restricted socket (done) |
-| Mixed | KWin | the restricted socket hides little; KWin gates sensitive interfaces by authorisation, but data-control (clipboard, before 6.8), the layer shell, the Plasma shell and output management stay visible | refuse (decided: the registry rule below) |
+| Mixed | KWin | the restricted socket hides little; KWin gates sensitive interfaces by authorization, but data-control (clipboard, before 6.8), the layer shell, the Plasma shell and output management stay visible | refuse (decided: the registry rule below) |
 | Nothing privileged on Wayland; D-Bus instead | GNOME, Cinnamon | the socket has no privileged global; the privileged APIs are on D-Bus and are only as protected as the bus | keep the app off those bus names (filter, denylist), keep portals consent-based |
 | Nothing restricts it | Wayfire, Cage (and any compositor without the protocol that offers wlroots-style interfaces) | nothing | refuse, or accept knowingly (`full_wayland`) |
 
@@ -675,6 +680,7 @@ On a machine with qemu/KVM (see `CLAUDE.md`, Testing environment), for each of `
 ```sh
 GUEST=<distro>-compositors tests/vm/create.sh      # reuses the base image; the first creation of that image downloads it
 GUEST=<distro>-compositors tests/vm/start.sh
+GUEST=<distro>-compositors timeout 600 sh -c 'until tests/vm/ssh.sh true; do sleep 2; done' || echo 'no answer: stop here'  # it takes a while
 GUEST=<distro>-compositors tests/vm/ssh.sh 'sudo cloud-init status --wait'
 GUEST=<distro>-compositors tests/vm/provision.sh   # installs the compositors (several hundred packages) and reboots
 GUEST=<distro>-compositors tests/vm/sync.sh

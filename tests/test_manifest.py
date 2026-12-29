@@ -96,8 +96,9 @@ def test_bad_toml():
     *[("owner_id", v) for v in [0, -1, True, "5", 1.5]],
 ])
 def test_bad_values_rejected(field, value):
+    base = make_url if str(value).startswith("url:") else make  # only the value under test is wrong
     with pytest.raises(ManifestError):
-        manifest.validate(make(**{field: value}))
+        manifest.validate(base(**{field: value}))
 
 
 @pytest.mark.parametrize("src", ["github:cli/cli", "github:ivan-hc/AM", "github:a/b.c_d-e", "github:a/.github"])
@@ -240,6 +241,14 @@ def test_dumps_refuses_invalid():
         manifest.dumps(make(sha256="zz"))
 
 
+def test_a_manifest_that_is_not_utf8_is_a_manifest_error(tmp_path):
+    """Like any other broken manifest: the list, the window and every command handle ManifestError, not UnicodeError."""
+    path = tmp_path / "gh.toml"
+    path.write_bytes(b'name = "gh"\ndescription = "\xff"\n')
+    with pytest.raises(ManifestError, match="not valid UTF-8"):
+        manifest.load(path)
+
+
 def test_dump_and_load_are_atomic(tmp_path):
     path = tmp_path / "sub" / "gh.toml"
     m = make()
@@ -257,15 +266,13 @@ def test_dump_and_load_are_atomic(tmp_path):
     ("/home/u/Docs:ro", "~/Docs"),
     ("~/Docs", "~/Docs"),
     ("Docs", "~/work/Docs"),
-    ("../x/", "~/x"),
     ("/mnt/data:rw", "/mnt/data:rw"),
-    ("/home/u/Docs/../Music", "~/Music"),
 ])
 def test_normalize_dir(spec, expected):
     assert grants.normalize_dir(spec, "/home/u", "/home/u/work") == expected
 
 
-@pytest.mark.parametrize("spec", ["/", "~/", "/home/u", "..", "~/..", "", ":rw", "/a\nb", "/home"])
+@pytest.mark.parametrize("spec", ["/", "~/", "/home/u", "..", "~/..", "", ":rw", "/a\nb", "/home", "../x/", "/home/u/Docs/../Music"])
 def test_normalize_dir_rejects_broad_or_odd_paths(spec):
     with pytest.raises(ManifestError):
         grants.normalize_dir(spec, "/home/u", "/home/u/work")
@@ -468,8 +475,8 @@ def test_url_source_needs_a_fingerprint():
 
 
 @pytest.mark.parametrize("entry", ["~/./.ssh", "~//.ssh", "/srv/./data", "/srv//data:rw"])
-def test_dirs_entries_must_be_normalised(entry):
-    with pytest.raises(manifest.ManifestError, match="not normalised"):
+def test_dirs_entries_must_be_normalized(entry):
+    with pytest.raises(manifest.ManifestError, match="not normalized"):
         grants.check_dir(entry)
 
 

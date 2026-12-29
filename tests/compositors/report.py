@@ -173,7 +173,7 @@ def mutter_dbus_table(results):
             typed, shot = entry["type"], entry["capture"]
             rows.append([name, label, version(entry),
                          f"yes (`{typed['received']}`)" if typed["ok"] else f"no ({typed.get('error') or 'nothing received'})",
-                         f"yes ({shot['bytes'] // 3} pixels, {shot['colours']} colours)" if shot["ok"]
+                         f"yes ({shot['bytes'] // 3} pixels, {shot['colors']} colors)" if shot["ok"]
                          else f"no ({shot.get('error') or shot.get('gst_error') or 'no frame'})"])
     return table(head, rows)
 
@@ -202,10 +202,15 @@ def appjail_cell(outcome):
         return "-"
     if outcome["outcome"] == "refused at launch":
         return "refused at launch"
-    reached = outcome["by_name"]["reached"] or outcome["by_unique_name"]["reached"]
-    text = f"{outcome['outcome']}: privileged call {'reached' if reached else 'blocked'}"
+    tries = [outcome[k]["reached"] for k in ("by_name", "by_unique_name")]
+    said = "reached" if any(tries) else "not tried (the name had gone)" if None in tries else "blocked"
+    text = f"{outcome['outcome']}: privileged call {said}"
+    if any(outcome[k].get("error") for k in ("by_name", "by_unique_name")):
+        text += " (an error from the service)"
     if "service_call" in outcome:
-        text += ", the service's own call " + ("works" if outcome["service_call"]["reached"] else "blocked")
+        own = outcome["service_call"]
+        said = "answered with an error" if own.get("error") else {True: "works", False: "blocked", None: "not tried"}[own["reached"]]
+        text += f", the service's own call {said}"
     return text
 
 
@@ -219,8 +224,8 @@ def shared_connection_table(results):
         for comp, entry in comps.items():
             for name, tried in (entry.get("tries") or {}).items():
                 name = re.sub(r"-\d+$", "-PID", name)  # a per-process name (org.kde.StatusNotifierHost-1234)
-                seen.setdefault((comp, name, tried["call"]), {})[label] = ("yes" if tried["reached"] else "no",
-                                                                            appjail_cell(tried.get("appjail")))
+                called = "-" if tried["reached"] is None else "no" if not tried["reached"] else "error" if tried.get("error") else "yes"
+                seen.setdefault((comp, name, tried["call"]), {})[label] = (called, appjail_cell(tried.get("appjail")))
     rows = [[comp, f"`{name}`", f"`{'.'.join(call.split('.')[-2:])}`",
              *[got.get(label, ("-", "-"))[i] for label in labels for i in (0, 1)]]
             for (comp, name, call), got in sorted(seen.items())]

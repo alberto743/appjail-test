@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from appjail import appimage, cli, cmd_verify, runner, store, treecheck
+from appjail.errors import JailError
 
 from .helpers import Extractor, Script, install
 
@@ -205,6 +206,36 @@ def test_snapshot_waits_past_the_newest_ctime(sandbox, monkeypatch):
     assert slept == [treecheck.GUARD_NS / 1e9] and snap is not None
 
 
+def test_a_clock_set_back_gives_no_snapshot_instead_of_a_long_wait(sandbox):
+    install(sandbox)
+    prepare(Extractor())
+    slept = []
+    assert treecheck.snapshot("app", clock=lambda: 0, sleep=slept.append) is None  # every ctime is far "ahead"
+    assert slept == []
+
+
+def test_a_failed_pin_check_removes_the_record(ready, monkeypatch):
+    # a change that kept every metadata field: the record must not let the next start skip the hash
+    ex, _ = ready
+    monkeypatch.setattr(store, "sha256_file", lambda path: "0" * 64)
+    with pytest.raises(runner.RunError, match="does not match the pinned sha256"):
+        runner.full_check("app", runner.load_installed("app"), ex, lambda *_: None, lambda *_: None)
+    assert not store.check_record("app").exists()
+
+
+def test_an_image_changed_during_extraction_is_not_recorded_as_verified(ready):
+    ex, _ = ready
+    (root() / "usr" / "evil").write_text("x")  # the tree is extracted again
+    after_tick()
+
+    def extract_and_touch(image, dest, fallback=False):
+        os.chmod(image, 0o640)  # the image's metadata changes after it was hashed
+        return ex(image, dest, fallback)
+
+    prepare(extract_and_touch)
+    assert not store.check_record("app").exists()
+
+
 def test_snapshot_gives_up_on_a_tree_that_keeps_changing(sandbox):
     install(sandbox)
     prepare(Extractor())
@@ -266,8 +297,21 @@ def test_verify_with_nothing_installed(sandbox):
 
 def test_tree_metadata_digest_sees_the_root_and_follows_no_link(tmp_path):
     (tmp_path / "t").mkdir()
+    os.chmod(tmp_path / "t", 0o755)  # whatever the umask
     (tmp_path / "t" / "l").symlink_to("/etc")
     base = appimage.tree_metadata_digest(tmp_path / "t")[0]
     assert appimage.tree_metadata_digest(tmp_path / "t")[0] == base
-    os.chmod(tmp_path / "t", 0o700)
+    os.chmod(tmp_path / "t", 0o711)
     assert appimage.tree_metadata_digest(tmp_path / "t")[0] != base
+
+
+def test_verify_goes_on_after_an_extraction_that_times_out(ready, sandbox):
+    install(sandbox, name="other", content=b"other image")
+    shutil.rmtree(store.root_path("app"))
+    seen = []
+
+    def extract(image, dest, fallback=False):
+        seen.append(Path(dest).parent.name)
+        raise JailError("jailed command aborted: timed out")
+    code, console = verify(ex=extract)
+    assert code == 1 and len(seen) == 2 and console.text.count("timed out") == 2

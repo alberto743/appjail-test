@@ -21,7 +21,7 @@ NAMES = ("org.freedesktop.Notifications", "org.mpris.MediaPlayer2.*", "org.kde.S
 # -- name validation ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", NAMES + ("org.a11y.Bus", "org.gnome.Mutterly", "org.cinnamon.Muffinx", "org.Cinnamonx", "org.cinnamon.Example", "org.kde.plasmashellx", "org.kde.JobViewServer","org.freedesktop.a11yx", "org.example.App", "org.example.App.*", "org.gtkmm.Example", "org.freedesktop.FileManager1"))
+@pytest.mark.parametrize("name", NAMES + ("org.a11yx.Bus", "org.gnome.Mutterly", "org.cinnamon.Muffinx", "org.Cinnamonx", "org.cinnamon.Example", "org.kde.plasmashellx", "org.kde.JobViewServer","org.freedesktop.a11yx", "org.example.App", "org.example.App.*", "org.gtkmm.Example", "org.freedesktop.FileManager1"))
 def test_ordinary_names_are_accepted(name):
     assert grants.check_dbus_name(name) == name
 
@@ -34,6 +34,7 @@ def test_ordinary_names_are_accepted(name):
     # the names a compositor's desktop answers to any client (docs/compositor-assessment)
     "org.gnome.Mutter.ScreenCast", "org.gnome.Mutter.RemoteDesktop", "org.gnome.Mutter.InputCapture",
     "org.gnome.Mutter.DisplayConfig", "org.gnome.Mutter.ServiceChannel", "org.gnome.Mutter.*",
+    "org.a11y.Bus", "org.a11y.atspi.Registry", "org.a11y.atspi.*",
     "org.freedesktop.a11y.Manager", "org.freedesktop.a11y.*", "org.gnome.ScreenSaver", "org.kde.kglobalaccel", "org.kde.keyboard",
     "org.cinnamon.Muffin.DisplayConfig", "org.cinnamon.Muffin.IdleMonitor", "org.cinnamon.Muffin.*",
     "org.cinnamon.Screenshot", "org.cinnamon.ScreenSaver", "org.cinnamon.Screenshot.*",
@@ -146,6 +147,31 @@ def test_owner_check_covers_owned_names():
     dbusproxy.check_owners(Permissions(dbus_own=("org.example.Alone",)), "/bus", owners)
 
 
+def test_an_owned_name_that_is_also_a_confined_talk_name_is_checked():
+    owners = lambda bus, wanted: {n: o for n, o in {**SHELL_OWNERS, "org.mpris.MediaPlayer2.x": ":1.5"}.items() if wanted(n)}
+    with pytest.raises(RunError, match="dbus_own entry org.mpris.MediaPlayer2.x is owned by the same process"):
+        dbusproxy.check_owners(Permissions(dbus_filter=("org.mpris.MediaPlayer2.x",),
+                                           dbus_own=("org.mpris.MediaPlayer2.x",)), "/bus", owners)
+
+
+@pytest.mark.parametrize(("stderr", "outcome"), [
+    ("Error org.freedesktop.DBus.Error.NameHasNoOwner: Could not get owner of name", {}),
+    ("Error org.freedesktop.DBus.Error.NoReply: Did not receive a reply", RunError)])
+def test_only_a_name_without_owner_is_left_out_of_the_owners(monkeypatch, stderr, outcome):
+    def run(argv, **kw):
+        if argv[-1].endswith(".ListNames"):
+            return subprocess.CompletedProcess(argv, 0, '   array [\n      string "org.example.Gone"\n   ]\n', "")
+        return subprocess.CompletedProcess(argv, 1, "", stderr)
+
+    monkeypatch.setattr(dbusproxy.os, "access", lambda *a: True)
+    monkeypatch.setattr(dbusproxy.subprocess, "run", run)
+    if outcome is RunError:  # a timeout says nothing about the owner: the launch check cannot pass on it
+        with pytest.raises(RunError, match="cannot check who owns org.example.Gone: .*NoReply"):
+            dbusproxy.bus_owners("/bus")
+    else:
+        assert dbusproxy.bus_owners("/bus") == outcome
+
+
 def test_dbus_own_without_proxy_socket_is_refused(sandbox, runtime):
     with pytest.raises(RunError, match="filtered bus socket"):
         runtimejail.runtime_args(**build(sandbox, runtime, dbus_own=("org.example.A",)))
@@ -215,11 +241,31 @@ def test_proxy_failure_is_reported_and_cleaned_up(runtime, monkeypatch):
     s = socket.socket(socket.AF_UNIX)
     s.bind(str(runtime / "bus"))
     s.listen(1)
-    monkeypatch.setattr(dbusproxy, "PROXY", "/bin/false")
+    monkeypatch.setattr(dbusproxy, "PROXY", "/bin/false")  # an executable that is there
+    monkeypatch.setattr(dbusproxy.jail, "find_bwrap", lambda: "/bin/false")  # the whole command ends at once, with or without bwrap
     with (pytest.raises(RunError, match="did not start"),
           dbusproxy.Proxy(Permissions(dbus_filter=NAMES[:1]), {"XDG_RUNTIME_DIR": str(runtime)})):
         pass
     assert [p.name for p in runtime.iterdir() if p.name.startswith("appjail-")] == []
+
+
+def test_a_filter_that_cannot_be_made_leaves_no_directory_and_no_descriptor(runtime, monkeypatch):
+    import socket
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(runtime / "bus"))
+    s.listen(1)
+    monkeypatch.setattr(dbusproxy, "PROXY", "/bin/false")
+
+    def no_filter(_strict):
+        raise OSError(24, "Too many open files")
+    monkeypatch.setattr(dbusproxy.seccomp, "open_fd", no_filter)
+    before = set(os.listdir("/proc/self/fd"))
+    with (pytest.raises(OSError, match="Too many"),
+          dbusproxy.Proxy(Permissions(dbus_filter=NAMES[:1]), {"XDG_RUNTIME_DIR": str(runtime)})):
+        pass
+    assert [p.name for p in runtime.iterdir() if p.name.startswith("appjail-")] == []
+    assert set(os.listdir("/proc/self/fd")) <= before
+    s.close()
 
 
 def test_launch_wraps_the_run_in_the_proxy(sandbox, runtime, monkeypatch):
