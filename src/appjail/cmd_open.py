@@ -14,9 +14,9 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 
-from . import desktop, grants, manifest, relay, runner, store
+from . import desktop, grants, manifest, permargs, relay, runner, store
 from .console import Abort
 from .errors import JailError, RunError
 from .textsafe import clean
@@ -24,7 +24,7 @@ from .textsafe import clean
 
 def file_spec(path, rw):
     """A --file entry for a path from the file manager; the mode is always explicit so a name ending in :rw stays read-only."""
-    return f"{os.path.normpath(Path.cwd() / path)}:{'rw' if rw else 'ro'}"
+    return f"{permargs.absolute(Path.cwd(), path)}:{'rw' if rw else 'ro'}"
 
 
 # Notification servers that support body markup read a subset of HTML (<a href>, <img>, <b>): a file name could become a
@@ -44,7 +44,7 @@ def classify(arg, schemes):
             parts = urlsplit(arg)
             if parts.netloc not in ("", "localhost") or not parts.path.startswith("/") or parts.query or parts.fragment:
                 raise Abort(f"not a local file: {clean(arg, 100)}")
-            return "file", unquote(parts.path)
+            return "file", os.fsdecode(unquote_to_bytes(os.fsencode(parts.path)))  # the name's bytes, as the file system has them
         if low in schemes:
             try:
                 return "link", grants.check_link(arg, schemes)
@@ -72,7 +72,8 @@ def cmd_open(args, files, console):
                 desktop.remove(name)
                 raise Abort(f"'{name}' was removed; its leftover menu entry has been deleted")
             raise Abort(f"unknown app '{name}'")
-        schemes = manifest.load(store.manifest_path(name)).permissions.schemes
+        m = manifest.load(store.manifest_path(name))
+        schemes = m.permissions.schemes
         specs, links = [], []
         for f in files:
             kind, value = classify(f, schemes)
@@ -82,10 +83,10 @@ def cmd_open(args, files, console):
             if not Path(value).is_file():
                 raise Abort(f"not a regular file: {clean(value, 100)}")
             specs.append(file_spec(value, args.rw))
-        if links and not specs and relay.send(name, links):
+        if links and not specs and relay.send(name, links, recheck=lambda: runner.refuse_if_changed(name, m)):
             console.out(f"Sent {len(links)} link{'s' * (len(links) > 1)} to the running {name}.")
             return 0
-        return runner.launch(name, links, say=console.out, warn=console.warn, extra_files=tuple(specs))
-    except (Abort, JailError, RunError, manifest.ManifestError) as e:
+        return runner.launch(name, links=tuple(links), say=console.out, warn=console.warn, extra_files=tuple(specs))
+    except (Abort, JailError, RunError, manifest.ManifestError, OSError, UnicodeError) as e:  # no terminal: notified
         notify(str(e))
         raise

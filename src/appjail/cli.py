@@ -10,7 +10,7 @@ import argparse
 import sys
 from importlib import metadata
 
-from . import github, jail, manifest, runner, tools, updater
+from . import github, index, jail, manifest, runner, tools, updater
 from .appimage import ExtractError
 from .attest import AttestError
 from .catalog import IndexProblem
@@ -30,7 +30,7 @@ from .cmd_open import cmd_open
 from .cmd_portals import cmd_portals
 from .cmd_update import cmd_update
 from .cmd_verify import cmd_verify
-from .console import Abort, Console
+from .console import Abort, Console, report_failure
 from .desktop import DesktopError
 from .errors import JailError, RunError
 from .permargs import PERMISSION_FLAGS, dirs_from_args, files_from_args
@@ -113,7 +113,7 @@ def build_parser():
     add.add_argument("--rw", action="store_true", help="with --desktop: opened files are writable (default: read-only)")
     search = sub.add_parser("search", help="search the local index (suggestions only, never installs)")
     search.add_argument("keywords", nargs="+")
-    search.add_argument("--limit", type=positive_int, default=20, help="maximum results (default 20)")
+    search.add_argument("--limit", type=positive_int, default=index.DEFAULT_LIMIT, help=f"maximum results (default {index.DEFAULT_LIMIT})")
     search.add_argument("--all", action="store_true", help="show every match")
     search.add_argument("--json", action="store_true", help="print the result as JSON")
     idx = sub.add_parser("index", help="manage the catalogs `search` reads (the built-in appjail-db list and any you add)")
@@ -296,15 +296,12 @@ def main(argv=None, client=None, console=None):
     jail.warn_with(console.warn)
     try:
         status = COMMANDS[args.command](args, client, console, app_args)
-    except Abort as e:
-        console.error(str(e))
-        return 1
     except KeyboardInterrupt:
         console.out("interrupted")
         return 130
-    except (github.GitHubError, JailError, RunError, manifest.ManifestError, IndexProblem, ExtractError, AttestError,
-            tools.ToolError, DesktopError, OSError) as e:
-        console.error(str(e))
+    except (Abort, github.GitHubError, JailError, RunError, manifest.ManifestError, IndexProblem, ExtractError,
+            AttestError, tools.ToolError, DesktopError, OSError) as e:
+        report_failure(console, e)
         return 1
     finally:
         jail.warn_with(None)
