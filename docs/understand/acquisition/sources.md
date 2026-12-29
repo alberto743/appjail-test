@@ -29,7 +29,7 @@ make you run something you did not choose.
 ### Reviewing the repository
 
 Before anything is downloaded, `add` shows the repository and its owner: the owner's name, whether it is a person or an
-organisation, its **numeric account id** and when the account was created, the number of stars, and whether the
+organization, its **numeric account id** and when the account was created, the number of stars, and whether the
 repository is a fork, archived or renamed. A young account or very few stars produce a warning. This is the moment to
 notice a typosquat: a lookalike name rarely has an old account and an established project behind it.
 
@@ -63,7 +63,9 @@ For an app that is not a GitHub release, you give the file. A URL must be https 
 may be redirected to another host, but not to a private network address (unless your URL is itself on one, or you pass
 `--allow-private-redirects`), and a redirect through plain http needs an extra confirmation unless you give the
 expected hash with `--sha256`. A local file must be a regular file; it is copied, and the copy is what gets checked and
-installed. Nothing identifies the publisher in either case, which the [evidence tier](evidence.md) records.
+installed. The copy reads the very file that was shown to you, up to the size shown: a FIFO, another file or a larger
+one put under its name meanwhile is refused. Nothing identifies the publisher in either case, which the
+[evidence tier](evidence.md) records.
 
 ## Connections
 

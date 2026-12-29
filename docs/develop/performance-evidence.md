@@ -17,6 +17,9 @@ Obsidian 1.15.1 (132 MB, 340 MB) and Joplin 3.7.24 (198 MB, 622 MB).
 
 **Sections** of the script, each with median and 95th percentile over 3 to 5 repetitions:
 
+The competing cases of a section run in a random order, which the script prints (since 2026-12-26; the figures below
+were taken in a fixed one, the plain case first).
+
 | Section | What it times |
 |---|---|
 | `prepare` | the two checks `run` makes before every launch (`runner._prepare`): the SHA-256 of the stored AppImage (`store.sha256_file`) and the digest of the extracted tree (`appimage.tree_digest`), compared with `sha256sum` and with reading the files only; warm page cache, and cold (`--cold`, the cache dropped before each repetition) |
@@ -72,10 +75,11 @@ few files.
 
 ### Until the first frame
 
-`window` starts `run` as a user would and stops the clock at the app's first frame. That is the first
+`window` starts `run` as a user would and stops the clock at the app's first frame. In these figures that is the first
 `wl_surface.attach` of a buffer, seen by a tracking proxy between the app and a headless weston. The proxy follows the
 registry, the `wl_compositor` bound from it and the surfaces it creates, the same tracking a filter needs. In `skip`
 the two hashes are replaced by their recorded values, which stands for a check by metadata (about 1 ms).
+The script now waits for the `wl_surface.commit` that submits the buffer, a moment later.
 
 | Obsidian | Today | `skip` | Saved |
 |---|---|---|---|
@@ -124,7 +128,14 @@ started. The programs started after this point (bwrap, `pasta`, `xdg-dbus-proxy`
 | Output | Python copy | `termfilter` (Python) | C++ prototype |
 |---|---|---|---|
 | plain lines | 2722 MB/s | 18 MB/s | 223 MB/s |
-| dense colour sequences | 2883 MB/s | 17 to 18 MB/s | 214 MB/s |
+| dense color sequences | 2883 MB/s | 17 to 18 MB/s | 214 MB/s |
+
+The C++ column needs the prototype built in the guest first:
+
+```sh
+tests/vm/ssh.sh 'cd ~/appjail && make -C native/termfilter && \
+  APPJAIL_BENCH=1 PYTHONPATH=src python3 tests/bench/bench.py termfilter --native-term native/termfilter/termfilter'
+```
 
 100 MB through a pipe to `/dev/null` on the idle guest; the Python and C++ figures are the middle of three runs and
 differ by under 3 % between runs. The Python figures are higher than the 13.5 and 11.2 MB/s of an earlier run of the
@@ -165,8 +176,9 @@ Three runs agree within a few percent.
   client at 60 Hz sends, or thirty times a 1000 Hz mouse.
 - This is a pass-through. A filter also has to look up each message's object to find its interface and decode the
   registry and a few requests. That adds work per message on top of these figures, so the figures are a lower bound.
-- Repeated later on an idle guest, the same benchmark gave 99–101 % of the direct frame rate at 52,000 messages a second
-  and 22 % of a core. The loss above was that of a busy machine ([measured below](#the-filtering-proxy-python-and-c)).
+- Repeated later on an idle guest, the same benchmark gave 99–101 % of the direct frame rate at 52,000 messages a
+  second and 22 % of a core. The loss above was that of a busy machine ([measured
+  below](#the-filtering-proxy-python-and-c)).
 
 ### The filtering proxy: Python and C++
 
@@ -234,9 +246,9 @@ connections that close (a test keeps it so); the three runs above agree.
 
 On real compositors (Debian 13, Ubuntu 26.04 and Fedora 45, 10 to 12 of them each,
 [results](../compositor-assessment/ASSESSMENT.md#results-the-filtering-proxy-on-these-compositors)): a
-`sync` round trip takes 19–27 µs straight, 42–55 µs through the Python proxy and 32–42 µs through the C++ one. A whole
-session of the synthetic clients (1050 round trips, 160 frames, 24 connections) took 0.05–0.16 s of the proxy's CPU in
-Python and 0.02–0.08 s in C++.
+`sync` round trip takes 19–27 µs straight, 42–55 µs through the Python proxy and 32–42 µs through the C++ one.
+A whole session of the synthetic clients (1050 round trips, 160 frames, 24 connections) took 0.05–0.16 s of the
+proxy's CPU in Python and 0.02–0.08 s in C++.
 
 Against headless weston with its demo clients (`bench.py wlfilter`, both implementations, the filter doing its work):
 
@@ -248,10 +260,10 @@ Against headless weston with its demo clients (`bench.py wlfilter`, both impleme
 | `weston-simple-egl` (vsync), proxy CPU | 2.3 | 0.9 |
 | `weston-simple-shm` (vsync), proxy CPU | 1.8 | 0.5 |
 
-The frame rate does not fall: the pass-through, the filter and the C++ filter all keep 99–100 % of the direct rate, and
-the original `wlproxy` benchmark, unchanged, now gives the same (three runs, 99–101 %, 52,000 messages/s at 22 % of a
-core). The section above measured 72–76 % at 36–39,000 messages/s and 32–33 % of a core, that is twice the CPU per
-message. What differs is the machine's state, not the proxy. With the guest's four vCPUs all kept busy by other
+The frame rate does not fall: the pass-through, the filter and the C++ filter all keep 99–100 % of the direct rate,
+and the original `wlproxy` benchmark, unchanged, now gives the same (three runs, 99–101 %, 52,000 messages/s at 22 %
+of a core). The section above measured 72–76 % at 36–39,000 messages/s and 32–33 % of a core, that is twice the
+CPU per message. What differs is the machine's state, not the proxy. With the guest's four vCPUs all kept busy by other
 processes the same benchmark gives 83 % (with one or two busy, 98–103 %), so the loss appears when the proxy, weston's
 renderer and the client compete for the CPUs. I cannot prove that the earlier run was contended, only that this
 reproduces a loss of that kind and size; read the sixth as the cost on a busy machine.

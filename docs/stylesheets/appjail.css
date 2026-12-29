@@ -1,13 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 Alberto P */
 /* SPDX-License-Identifier: MPL-2.0 */
-/* The colours of the appjail logo (assets/logo-light.svg and logo-dark.svg). */
+/* The colors of the appjail logo (assets/logo-light.svg and logo-dark.svg). */
 :root,
 [data-md-color-scheme="default"] {
   --md-primary-fg-color: #1f2937;
   --md-primary-fg-color--light: #374151;
   --md-primary-fg-color--dark: #111827;
   --md-primary-bg-color: #f9fafb;
-  --md-accent-fg-color: #0284c7;
+  --md-accent-fg-color: #075985;
   --md-typeset-a-color: #0369a1;
 }
 [data-md-color-scheme="slate"] {
