@@ -33,7 +33,7 @@ Explained in [Acquisition](../understand/acquisition/index.md); decisions in
 | **AppImage** (type 2: an ELF runtime followed by a SquashFS or DwarFS image; `AppRun` entry point; runtime normally FUSE-mounts itself) | never mounted, never run on the host; type-2 check (`AI\x02`); filesystem offset from the ELF section table; extracted, `AppRun` executed | `appimage.py` | `test_appimage.py` | `add`, `tools install dwarfs` | Mounting rejected (FUSE in user namespaces); type 1 unsupported |
 | **Source** (`github:`, `url:`, `file:`) | kind-prefixed `source` in the manifest; the AppImage's embedded update information is ignored | `manifest.py`, `install.py`, `imagesrc.py` | `test_cli_add*.py`, `test_manifest.py` | `add owner/repo`, `--url`, `--file` | P3; other forges deferred |
 | **GitHub releases and the resolver** | REST API with injectable transport; redirects followed by hand within api.github.com; asset URL and name checks; architecture selection; `asset_pattern` | `github.py` | `test_github.py` (+ live) | `add`, `update`, `GITHUB_TOKEN` | rate limit 60/h; only GitHub |
-| **Repository review / typosquatting** | owner, account id and age, stars, fork/archived/renamed shown before anything is fetched | `cmd_add.show_review` | `test_cli_add.py` | review screen of `add` | user judgement, not automated |
+| **Repository review / typosquatting** | owner, account id and age, stars, fork/archived/renamed shown before anything is fetched | `cmd_add.show_review` | `test_cli_add.py` | review screen of `add` | user judgment, not automated |
 | **Owner pinning** | GitHub account id recorded at `add`; a different id blocks `update` (re-registered name) | `updater.blocks` | `test_cli_update.py` | update "blocked: OWNER CHANGE" | rename/transfer is a caution only |
 | **Hash pinning** (SHA-256) | sha256 in the manifest; checked against GitHub's per-asset `digest`; checked before every `run` | `install.download_verified`, `runner.prepare` | `test_runner.py`, `test_e2e.py` (tamper) | `list`, `perms`, "refusing to run" | proves identity, not safety |
 | **Evidence tiers** 1-5 | 1 attestation, (2 GPG, not implemented), 3 publisher digest, 4 TOFU anchored by owner id or matching `--sha256`, 5 TOFU of bytes | `install.gather_evidence`, `imagesrc.check_expected` | `test_cli_*` | `list`, `add`/`update` review | GPG deferred; never silently lowered |
@@ -63,7 +63,7 @@ Explained in [Isolation](../understand/isolation/index.md); decisions in [Isolat
 | **Abstract unix sockets** | belong to the network namespace, not the filesystem; the X server's `@/tmp/.X11-unix/X0` | `landlock.py`, `jail.net_wrap` | `test_landlock.py` | | why `network_host` needs Landlock |
 | **Integrity at launch** | metadata of the image and the tree compared with the last full check; image hash, tree marker and tree digest checked when it differs or is 30 days old; manifest compared to its last history commit | `runner.prepare`, `runner.full_check`, `treecheck`, `history.modified` | tamper tests, `test_treecheck.py` | warnings | |
 | **Process lifetime** | own session; signals forwarded to the group; lifeline FIFO behind pasta; `linger` supervisor (subreaper) | `runner._wait_group`, `jail.Lifeline`, `linger.py` | `test_runner.py` | `--allow linger` | waiting always rejected |
-| **An app's terminal output** | on a terminal: no input, output read through a pipe and cleaned of control sequences | `termfilter.py`, `textsafe.clean_output` | `test_terminal_filter.py`, `test_raw_terminal.py` | `--allow raw_terminal`, `run --raw` | pty proxy deferred |
+| **An app's terminal output** | each stream that is a terminal: input closed, output read through a pipe and cleaned of control sequences | `termfilter.py`, `textsafe.clean_output` | `test_terminal_filter.py`, `test_raw_terminal.py` | `--allow raw_terminal`, `run --raw` | pty proxy deferred |
 | **Debuggers** (`ptrace`, `personality`) | `devel` lifts `ptrace` and allows `ADDR_NO_RANDOMIZE`; `perf_event_open` stays refused | `seccomp.DEVEL`, `seccomp.DEVEL_PERSONALITIES` | `test_devel.py`, `test_seccomp.py` | `--allow devel` | no `perf` |
 | **Resource limits** (cgroup v2 through systemd) | the launch runs in a `systemd-run --user --scope` with `MemoryMax`, `CPUQuota`, `TasksMax`; refused when the scope cannot start | `limits.py` | `test_limits.py` | `--memory-max`, `--cpu-quota`, `--tasks-max` | needs a systemd user session |
 
@@ -89,7 +89,7 @@ Explained in [Desktop access](../understand/desktop/index.md); decisions in
 | **Camera** (V4L2 capture nodes, sysfs) | only capture nodes (`VIDIOC_QUERYCAP`) and their own sysfs directory | `runtimejail._camera_args` | `test_camera.py` | `--allow camera`, Camera portal | no per-camera choice |
 | **Network namespace and pasta** | private namespace with outbound only, no host loopback; DNS forwarder; required for `network` | `jail.net_wrap` | `test_jail.py`, `test_runner_jail.py` | `--allow network` | LAN reachable; allowlisting proxy deferred |
 | **Host network** | `network_host` with Landlock scope | `runner.launch` | `test_landlock.py` | `--allow network_host` | |
-| **Desktop integration** (Desktop Entry spec, icon theme, MIME types) | entry generated, never copied; icon canonicalised; types opt-in; `open` binds single files | `desktop.py`, `pngclean.py`, `cmd_desktop.py`, `cmd_open.py` | `test_desktop.py`, `test_pngclean.py`, `test_open.py` | `desktop`, `open`, `--desktop` | no defaults; URL schemes only by opt-in, links relayed into the running jail (`relay.py`, `test_relay.py`, `test_relay_stress.py`) |
+| **Desktop integration** (Desktop Entry spec, icon theme, MIME types) | entry generated, never copied; icon canonicalized; types opt-in; `open` binds single files | `desktop.py`, `pngclean.py`, `cmd_desktop.py`, `cmd_open.py` | `test_desktop.py`, `test_pngclean.py`, `test_open.py` | `desktop`, `open`, `--desktop` | no defaults; URL schemes only by opt-in, links relayed into the running jail (`relay.py`, `test_relay.py`, `test_relay_stress.py`) |
 
 ## Updates
 
@@ -110,7 +110,7 @@ Explained in [Catalog](../understand/catalog/index.md); decisions in [Catalog](.
 
 | Concept | Mechanism | Code | Tests | User surface | Decisions / limits |
 |---|---|---|---|---|---|
-| **Catalog** (format `appjail-catalog` v1) | strict parse, capped, re-serialised; sources as data only | `catalog.py` | `test_catalog.py` | catalog format | |
+| **Catalog** (format `appjail-catalog` v1) | strict parse, capped, re-serialized; sources as data only | `catalog.py` | `test_catalog.py` | catalog format | |
 | **Index sources and snapshots** | built-in appjail-db at a pinned commit; URL/file sources; current/previous, rollback | `indexstore.py`, `cmd_index.py` | `test_cmd_index.py`, `test_index_e2e.py` | `index ...` | unsigned catalog |
 | **appjail-db** | builds the catalog from AM and AppImageHub, weekly, with size and shrink checks | sister project | | | conversion moved off the client |
 | **Search** | ranking over every source; suggestions only | `index.py` | `test_cmd_index.py` | `search` | |
@@ -142,7 +142,7 @@ Decisions in [Project](../decisions/project/index.md).
   them; Xwayland runs *on* the proxy's socket, so the filter protects X11-only apps too; Landlock or the private
   network namespace keeps the host X server unreachable.
 - **Desktop privilege moves to D-Bus where Wayland hides it**: GNOME and Cinnamon expose capture and input on the bus,
-  so the refused D-Bus names are part of the display defence; one granted name reaches its whole connection, hence
+  so the refused D-Bus names are part of the display defense; one granted name reaches its whole connection, hence
   confined services and the owner check.
 - **Portals need the D-Bus proxy and an identity**: the proxy connection is the peer the portal sees, so the identity
   file goes into the proxy's jail; xdg-desktop-portal understands only Flatpak/Snap identities, hence `.flatpak-info`.

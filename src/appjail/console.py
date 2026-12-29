@@ -20,7 +20,7 @@ INDENTED_LABEL = 13  # label width of the indented blocks of update and desktop 
 
 
 def color_enabled(stream):
-    """Colour only on a terminal, and never when NO_COLOR is set or the terminal is dumb."""
+    """Color only on a terminal, and never when NO_COLOR is set or the terminal is dumb."""
     return (stream.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM", "") != "dumb")
 
 
@@ -44,23 +44,31 @@ def wrapped(text, hang=0, stream=None):
 def error_text(line):
     """`error: ` before a message, except for a plain cancellation, which is not an error."""
     line = textsafe.clean(line)
-    return line if line.startswith("cancelled") else "error: " + line
+    return line if line.startswith("canceled") else "error: " + line
+
+
+def report_failure(console, e, prefix=""):
+    """An error, then each note added to it (what a rollback could not undo, and where it kept the original)."""
+    text = str(e)
+    console.error(text if text.startswith(prefix) else prefix + text)
+    for note in getattr(e, "__notes__", ()):
+        console.error(note)
 
 
 class Console:
     """Terminal I/O. Every line goes through textsafe, so callers cannot leak escapes.
 
-    Layout helpers (kv, item, note) are built on out(), so a console that replaces out() keeps working. Colour is
+    Layout helpers (kv, item, note) are built on out(), so a console that replaces out() keeps working. Color is
     added after cleaning, only for the fixed prefixes, never for text that came from outside.
     """
 
     def out(self, line="", max_len=2000):
         print(textsafe.clean(line, max_len))
 
-    def kv(self, label, value, width=11):
-        """`Label      value`, the label padded to width; a long value wraps under itself."""
-        for line in wrapped(textsafe.clean(f"{label:<{width}} {value}"), hang=width + 1):
-            self.out(line)
+    def kv(self, label, value, width=11, max_len=2000):
+        """`Label      value`, the label padded to width; a long value wraps under itself. max_len=None: never cut."""
+        for line in wrapped(textsafe.clean(f"{label:<{width}} {value}", max_len), hang=width + 1):
+            self.out(line, max_len=None)
 
     def item(self, text, indent=2):
         """A bullet line."""
@@ -99,11 +107,11 @@ class Console:
         for text in wrapped(textsafe.clean("note: " + line), hang=2):
             self.out(text)
 
-    def warn(self, line):
+    def warn(self, line, max_len=2000):
         prefix = "! warning:"
         if color_enabled(sys.stdout):
             prefix = f"\x1b[33m{prefix}\x1b[0m"
-        lines = wrapped("! warning: " + textsafe.clean(line), hang=2)
+        lines = wrapped("! warning: " + textsafe.clean(line, max_len), hang=2)
         lines[0] = lines[0].replace("! warning:", prefix, 1)
         print("\n".join(lines))
 
@@ -130,7 +138,7 @@ class Console:
             self.out(f"  {i}. {o}")
         answer = self.ask(f"{prompt} [1-{len(options)}, empty to cancel] ")
         if not answer:
-            raise Abort("cancelled")
+            raise Abort("canceled")
         if not answer.isdigit() or not 1 <= int(answer) <= len(options):
             raise Abort("invalid choice")
         return int(answer) - 1

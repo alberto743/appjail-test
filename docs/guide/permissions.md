@@ -39,6 +39,9 @@ appjail perms NAME --allow devel
 appjail run NAME --raw -- ...                # a debugger that asks questions also needs your terminal
 ```
 
+What follows `--` goes to the app, not to a debugger: appjail always starts the app's own `AppRun`. The debugger must be
+started from inside, by an app that offers it (an editor, a terminal, or `htop` with its `s` key, which runs `strace`).
+
 With it the app can trace its own processes, and run them at fixed addresses (`gdb` asks for that). It cannot reach
 processes outside its jail, and the filter still applies to whatever it traces. What a debugger can attach to depends on
 your system: with `kernel.yama.ptrace_scope` at 1 (Ubuntu) it can attach only to its own descendants, so `strace CMD`
@@ -64,10 +67,10 @@ limits](../understand/isolation/resource-limits.md).
 
 ## Apps that run in a terminal
 
-When an app's output goes to your terminal, appjail gives the app no input and removes the control sequences from what
-it prints: some of them set your clipboard or window title, rewrite the screen or make the terminal type into your
-input. A command-line tool that only prints keeps working (without colours, and its output may come late). A tool that
-asks questions, or a full-screen program such as `htop`, needs your terminal as it is:
+When you start an app from a terminal, appjail does not pass on what you type and removes the control sequences from
+what the app prints there: some of them set your clipboard or window title, rewrite the screen or make the terminal type
+into your input. A command-line tool that only prints keeps working (without colors, and its output may come
+late). A tool that asks questions, or a full-screen program such as `htop`, needs your terminal as it is:
 
 ```sh
 appjail run htop --raw                       # this run only

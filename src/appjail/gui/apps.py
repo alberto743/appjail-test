@@ -7,7 +7,7 @@ import os
 import struct
 import zlib
 
-from .. import desktop, index, manifest, portal, store, textsafe, updater
+from .. import catalog, desktop, index, manifest, portal, store, textsafe, updater
 from ..cmd_apps import list_details, list_row
 from ..cmd_desktop import file_type_state
 from ..cmd_portals import names_for
@@ -26,7 +26,7 @@ def permission_state(p, env=()):
 
 
 def load_permissions(name):
-    m = manifest.load(store.manifest_path(name))
+    m = manifest.load(store.manifest_path(name), lenient=True)
     return permission_state(m.permissions, m.env)
 
 
@@ -34,7 +34,7 @@ def card(name):
     """What the detail pane shows for an app, as cleaned text: {"name", "subtitle", "grants" (the flags granted),
     "badges" [(kind, text)], "lines" (what `list --long` prints besides the flags), "error"}."""
     try:
-        m = manifest.load(store.manifest_path(name))
+        m = manifest.load(store.manifest_path(name), lenient=True)
     except (manifest.ManifestError, OSError) as e:
         return {"name": name, "subtitle": "", "grants": [], "badges": [], "lines": [],
                 "error": textsafe.clean(f"unreadable manifest ({e})", 300)}
@@ -92,7 +92,7 @@ def file_types(name):
     except (OSError, ValueError):
         return [], [], [], False, False
     def clean(items):
-        return [textsafe.clean(m, 130) for m in items]
+        return [textsafe.clean(m, 255) for m in items]  # a well-formed type is at most 255: shown and submitted whole
 
     return clean(offered), clean(ignored), clean(registered), rw, has_entry
 
@@ -102,7 +102,7 @@ def rows():
     result = []
     for name in updater.installed():
         try:
-            m = manifest.load(store.manifest_path(name))
+            m = manifest.load(store.manifest_path(name), lenient=True)
         except (manifest.ManifestError, OSError) as e:
             result.append((name, "", "", "", "", textsafe.clean(f"unreadable manifest ({e})", 120)))
             continue
@@ -124,13 +124,15 @@ def updates_seen(names):
 
 def portal_grants(name, host_env=None):
     """What the Portals dialog shows: (header lines, [(document id, line)]). The header has the interfaces granted in
-    the manifest and the count of document grants of the permission store (or why they cannot be read)."""
+    the manifest and the count of document grants of the permission store (or why either cannot be read: the store does
+    not depend on the manifest)."""
     host_env = dict(os.environ if host_env is None else host_env)
     try:
-        interfaces = manifest.load(store.manifest_path(name)).permissions.portal_interfaces
+        interfaces = manifest.load(store.manifest_path(name), lenient=True).permissions.portal_interfaces
     except (manifest.ManifestError, OSError) as e:
-        return [textsafe.clean(f"unreadable manifest ({e})", 300)], []
-    header = ["Portal interfaces: " + (", ".join(interfaces) if interfaces else "none beyond the defaults")]
+        header = [textsafe.clean(f"Portal interfaces: unknown, unreadable manifest ({e})", 300)]
+    else:
+        header = ["Portal interfaces: " + (", ".join(interfaces) if interfaces else "none beyond the defaults")]
     app = portal.app_id(name)
     try:
         granted = portal.granted_documents(app, host_env)
@@ -142,7 +144,9 @@ def portal_grants(name, host_env=None):
 
 
 def search_hits(words, limit, show_all):
-    """(hits, total, catalogs searched) like `appjail search`; texts cleaned. Raises catalog.IndexProblem."""
-    hits, total, searched = index.search(words.split(), limit=10 ** 9 if show_all or not limit else limit)
-    clean = [index.Hit(*(textsafe.clean(v, 300) for v in (h.name, h.description, h.source, h.note, h.catalog))) for h in hits]
+    """(hits, total, catalogs searched) like `appjail search` (no limit: its default); texts cleaned. Raises catalog.IndexProblem."""
+    hits, total, searched = index.search(words.split(), limit=10 ** 9 if show_all else limit or index.DEFAULT_LIMIT)
+    # the source goes into the Add form: cut at the catalog's own bound, which it never exceeds, not at a display width
+    clean = [index.Hit(*(textsafe.clean(v, catalog.SOURCE_MAX if i == 2 else 300)
+                         for i, v in enumerate((h.name, h.description, h.source, h.note, h.catalog)))) for h in hits]
     return clean, total, searched

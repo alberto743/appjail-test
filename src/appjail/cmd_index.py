@@ -5,13 +5,14 @@
 
 import functools
 import hashlib
+import shlex
 from urllib.parse import urlsplit
 
 from . import catalog, github, index, indexstore, jail, manifest, store
-from .catalog import IndexProblem
-from .console import Abort, human_size
+from .catalog import CatalogMissing, IndexProblem
+from .console import Abort, human_size, report_failure
 from .errors import JailError
-from .imagesrc import regular_file
+from .imagesrc import open_checked, regular_file
 
 
 def add_hint(source):
@@ -19,8 +20,8 @@ def add_hint(source):
     if kind not in catalog.INSTALLABLE:
         return "(no resolver for this forge yet: appjail add cannot install it)"
     if kind == "github":
-        return f"appjail add {target}"
-    return f"appjail add --url {target}"
+        return f"appjail add {shlex.quote(target)}"
+    return f"appjail add --url {shlex.quote(target)}"  # a URL may hold $( ) ; & : quoted, as a shell must read it
 
 
 def cmd_search(args, console):
@@ -37,7 +38,7 @@ def cmd_search(args, console):
         console.out(f"{h.name}  -  {h.description}" + (f"   [{h.catalog}]" if many else ""))
         if h.source:
             console.kv("    source", h.source)
-            console.kv("    add", add_hint(h.source))
+            console.out(f"{'    add':<11} {add_hint(h.source)}", max_len=None)  # whole and on one line, to be copied
         if h.note:
             console.kv("    note", h.note)
     if hits:
@@ -56,7 +57,13 @@ def read_catalog_file(path):
     if st.st_size > catalog.MAX_BYTES:
         raise IndexProblem("the catalog file is too large")
     try:
-        return real.read_text(encoding="utf-8")
+        with open_checked(real, st) as f:  # the file checked, not a FIFO or a larger file swapped in since
+            data = f.read(catalog.MAX_BYTES + 1)
+        if len(data) > catalog.MAX_BYTES:
+            raise IndexProblem("the catalog file is too large")
+        return data.decode("utf-8")
+    except Abort as e:
+        raise IndexProblem(str(e).replace("--file ", "")) from e
     except (OSError, UnicodeDecodeError) as e:
         raise IndexProblem(f"cannot read the catalog file: {e}") from e
 
@@ -122,20 +129,27 @@ def review_and_install(source, text, console, now=None, commit=""):
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     now_entry = indexstore.current(source.name)
     if now_entry and now_entry["sha256"] == digest:
+        indexstore.install(source.name, text, now, digest, new, commit, expect=digest)  # records a new commit, if any
         console.out(f"{source.name}: already up to date ({len(new.apps)} apps).")
         return "current"
     console.out(f"{source.name}: {len(new.apps)} apps, {human_size(len(text.encode('utf-8')))}"
                 + (f", revision {new.revision}" if new.revision else "") + (f", commit {commit[:12]}" if commit else "")
                 + f", sha256 {digest[:16]}")
-    old = indexstore.load(source.name)
-    if old is not None:
-        show_diff(console, now_entry.get("commit") or now_entry.get("revision") or "the current catalog",
-                  indexstore.diff(old, new))
-    else:
-        console.out("There is no previous catalog to compare with.")
+    try:
+        old = indexstore.load(source.name)
+        if old is None:
+            console.out("There is no previous catalog to compare with.")
+        else:
+            show_diff(console, now_entry.get("commit") or now_entry.get("revision") or "the current catalog",
+                      indexstore.diff(old, new))
+    except CatalogMissing:  # deleted, or in the layout of an earlier appjail: fetched again, with nothing to compare
+        console.warn("the current catalog is missing, so what the new one changes cannot be shown, owners included")
+    except IndexProblem as e:  # damaged on disk: the new one replaces it
+        console.warn(f"the current catalog cannot be read ({e}), so what the new one changes cannot be shown, owners included")
     if not console.confirm(f"Accept this catalog as the current one for '{source.name}'?"):
-        raise Abort("cancelled; the index is unchanged")
-    indexstore.install(source.name, text, now, digest, new, commit)
+        raise Abort("canceled; the index is unchanged")
+    # what was reviewed is the change from now_entry: refused if another command changed the source meanwhile
+    indexstore.install(source.name, text, now, digest, new, commit, expect=now_entry["sha256"] if now_entry else None)
     return "updated"
 
 
@@ -146,9 +160,9 @@ def show_diff(console, since, d):
         if names:
             console.out(f"  {label}: " + ", ".join(names[:15]) + (f", … (+{len(names) - 15})" if len(names) > 15 else ""))
     for name, a, b in d.owner_changed:
-        console.warn(f"OWNER CHANGE for {name}: {a} → {b}. Check this before adding it.")
+        console.warn(f"OWNER CHANGE for {name}: {a} → {b}. Check this before adding it.", max_len=None)  # whole: approved
     for name, a, b in d.source_changed[:20]:
-        console.out(f"  source changed: {name}: {a} → {b}")
+        console.out(f"  source changed: {name}: {a} → {b}", max_len=None)  # sources are checked whole: shown whole
     if len(d.source_changed) > 20:
         console.out(f"  … and {len(d.source_changed) - 20} more source changes")
 
@@ -158,8 +172,10 @@ def show_diff(console, since, d):
 
 def cmd_index_update(args, console, client=None, download_url=jail.download_url, now=None):
     """Refresh one source or all of them; the status is 1 if any failed or was declined for a problem."""
-    names = [args.name] if args.name else list(indexstore.sources())
     indexstore.sweep()
+    for problem in indexstore.problems():
+        console.warn(problem)
+    names = [args.name] if args.name else list(indexstore.sources())
     if args.commit != "HEAD":
         if names != [indexstore.BUILTIN]:
             raise Abort(f"--commit applies to the built-in '{indexstore.BUILTIN}' source only "
@@ -175,7 +191,7 @@ def cmd_index_update(args, console, client=None, download_url=jail.download_url,
             text, commit = fetch_text(source, args, console, client, download_url)
             review_and_install(source, text, console, now, commit)
         except (IndexProblem, Abort) as e:
-            console.error(f"{name}: {e}")
+            report_failure(console, e, f"{name}: ")
             status = 1
     return status
 
@@ -210,20 +226,16 @@ def review_and_install_new(source, text, console, now):
     sample = [a.name for a in new.apps[:10]]
     console.out("  e.g. " + ", ".join(sample) + (", …" if len(new.apps) > 10 else ""))
     if not console.confirm(f"Add '{source.name}' as an index source?"):
-        raise Abort("cancelled; nothing was added")
-    indexstore.register(source)
-    try:
-        indexstore.install(source.name, text, now)
-    except BaseException:
-        indexstore.unregister(source.name)
-        raise
+        raise Abort("canceled; nothing was added")
+    indexstore.add_source(source, text, now)
     console.out(f"Added index source '{source.name}'. `appjail index update {source.name}` refreshes it.")
 
 
 def cmd_index_remove(args, console):
-    indexstore.get(args.name)
+    if args.name not in indexstore.registered():  # a malformed entry, skipped everywhere else, can still be removed
+        indexstore.get(args.name)
     if not console.confirm(f"Remove index source '{args.name}' and its catalogs?"):
-        raise Abort("cancelled")
+        raise Abort("canceled")
     indexstore.unregister(args.name)
     console.out(f"Removed index source '{args.name}'.")
 
@@ -241,12 +253,14 @@ def cmd_index_status(console, as_json=False):
                        "current": indexstore.current(s.name), "previous": indexstore.previous(s.name)}
                       for s in indexstore.sources().values()])
         return
+    for problem in indexstore.problems():
+        console.warn(problem)
     for source in indexstore.sources().values():
         cur, prev = indexstore.current(source.name), indexstore.previous(source.name)
         where = f"github:{source.location}" if source.kind == "repo" else source.location
         console.out(f"{source.name} ({source.kind}: {where})")
         if cur:
-            console.kv("    current", f"{cur['sha256'][:12]}, revision {cur['revision'][:72] or '-'}, updated {cur['updated']}"
+            console.kv("    current", f"{cur['sha256'][:12]}, revision {cur['revision'] or '-'}, updated {cur['updated']}"
                        + (f", commit {cur['commit'][:12]}" if cur.get("commit") else ""))
             if prev:
                 console.kv("    previous", prev["sha256"][:12])

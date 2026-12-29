@@ -38,8 +38,10 @@ sandbox. The filesystem view decides both.
 
 AppImages are normally mounted with FUSE, which does not work well inside user namespaces. appjail instead extracts the
 AppImage once, in a [helper jail](index.md#helper-jails) with no network, validates the result (no device files, no
-set-id bits, no symbolic link that leaves the tree, an `AppRun` that resolves inside it) and records a hash of the whole
-tree: every path, type, permission, content and link target. The stored AppImage must still match its pinned hash, or
+set-id bits, an `AppRun` that resolves inside the tree) and records a hash of the whole tree. Other symbolic links may
+point anywhere: neither the check nor the hash follows them (the search for the menu icon follows a link, but only
+inside the tree), and in the jail they lead only to what the app may see. The hash covers
+every path, type, permission, content and link target. The stored AppImage must still match its pinned hash, or
 appjail refuses to run it; and the tree must still match its recorded digest, or appjail extracts it again from the
 verified image, with a warning. A tree changed on disk is never run.
 
@@ -61,8 +63,9 @@ Some paths are never granted, whatever the mode. They fall into four groups; the
 [the policy reference](../../reference/policy.md#paths-that-are-never-granted).
 
 - **Secrets**: `~/.ssh`, `~/.gnupg`, cloud, container and package-registry credentials, password stores, messaging
-  sessions, browser profiles, mail, shell histories, files named like keys (`*.pem`, `*.kdbx`, ...), and any folder
-  that contains one of them, such as `~/.config` (grant a subfolder instead).
+  sessions, browser profiles, mail, shell histories, and any folder that contains one of these places, such as
+  `~/.config` (grant a subfolder instead). Below your home, also a path you name that ends like a key file (`*.pem`,
+  `*.kdbx`, ...); a folder is not searched for such files, so one inside a folder you grant is visible.
 - **Too broad**: `/`, your home and its parents, `~/.config`, `~/.local`, `~/.cache`, and the system trees (`/etc`,
   `/usr`, `/proc`, `/run`, ...).
 - **Shared temporary directories**, `/tmp` and `/var/tmp`. Programs keep their unix sockets there (the X server's,
@@ -95,7 +98,7 @@ in their place. What follows from it, measured in the Debian guest
   entries in `/usr/share/applications`, the package names in `/usr/share/doc`, every library file with its version, and
   the distribution and release (`/usr/lib/os-release`). It cannot read your files, your `/etc` beyond the entries above,
   or other users' data.
-- **Its behaviour depends on the host**: a different system has different libraries and programs.
+- **Its behavior depends on the host**: a different system has different libraries and programs.
 
 appjail keeps this view. Narrowing it was tried with four variants and traced runs of four real apps, and no variant was
 both safe to make the default and cheap: a fixed short list of programs breaks Galculator and ImageMagick, a per-app
@@ -143,15 +146,19 @@ reused by another file.
   file and renaming it over the old one fail on such a file. Grant its folder, or use the portal file chooser.
 - A folder whose path contains `:` cannot be granted (the character separates the mode).
 - `/run` is a system tree and is refused whole, except a mount point below your own `/run/media/USER` (where udisks
-  mounts removable media on Fedora; Debian and Ubuntu use `/media/USER`) and what is inside it. See
+  mounts removable media on Fedora; Debian and Ubuntu use `/media/USER`) and what is inside it, while a volume is
+  mounted there: the directory left at that place when the drive is gone is refused at launch. See
   [removable media](../../guide/files.md#removable-media-usb-drives-sd-cards).
-- A secret is recognised by where it is, not by what it is: a key file kept in an ordinary folder you grant is visible
-  to the app.
+- A secret is recognized by its place and, below your home, by its file name, never by its content. Both are those of
+  the real file, after symbolic links are resolved.
+  A key file kept in an ordinary folder you grant is visible to the app, and outside your home the name is not checked.
 - The private home is persistent and is deleted only by `appjail remove`, or by `appjail reset`, which keeps the app;
   an app can keep state there between runs, as any app does.
 - Silent disk corruption of the stored AppImage or the extracted tree is seen at the next full check (at most 30 days
   later), not at the next start, since a start compares only metadata. On a filesystem without a real change time (FAT,
-  some network filesystems) the comparison is weaker.
+  some network filesystems) the comparison is weaker. A process of your user outside any jail that holds a file of the
+  tree mapped writable may change it without a new change time; that too waits for the next full check
+  ([decision](../../decisions/isolation/tree-check.md)).
 
 ## References
 

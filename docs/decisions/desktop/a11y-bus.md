@@ -25,8 +25,8 @@ Ubuntu 26.04 and Fedora 45 with the same result; a GTK 3 and a Qt 6 window, a st
 
 1. `run` reads the accessibility bus address, starts a second `xdg-dbus-proxy` on it in a jail of its own, with
    Flatpak's rules (registration, the registry's two broadcasts, and the four device-event calls), and gives the app
-   only its socket, as `AT_SPI_BUS_ADDRESS`. The session bus stays as the manifest says: without `dbus_filter` the app
-   has none.
+   only its socket, as `AT_SPI_BUS_ADDRESS`. The session bus stays as the manifest says: without `dbus_filter`,
+   `dbus_own` or `portals` the app has none.
 2. It fails closed, like every grant (principle 4): without `xdg-dbus-proxy`, or when the address cannot be read, the
    app does not start with a message, never with the bus unfiltered.
 3. `perms` shows it, and granting it says in plain words what it gives: the app's window is readable by assistive tools,
@@ -52,7 +52,7 @@ Ubuntu 26.04 and Fedora 45 with the same result; a GTK 3 and a Qt 6 window, a st
 - *Enable it only when a screen reader runs* (`org.a11y.Status` `IsEnabled`). An app started before the reader would
   never register and would need restarting; Flatpak always provides the bus. The permission gives it whenever it is set.
 
-**Consequences.** One more proxy process per running app that has the permission. The behaviour is on
+**Consequences.** One more proxy process per running app that has the permission. The behavior is on
 [D-Bus and the filtering proxy](../../understand/desktop/dbus.md#the-accessibility-bus) and the permission in the
 [reference](../../reference/permissions.md); the accessibility names stay refused as D-Bus names, and the refusal
 message points to the permission. Not measured yet: Chromium, Electron, GTK 4 and X11 apps, and a real Orca with a real

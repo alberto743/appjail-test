@@ -8,7 +8,7 @@
 Much of what appjail shows you was written by someone else: repository names and descriptions, release names, asset
 file names, the name and comment in an AppImage's menu entry, catalog descriptions and notes, server error messages.
 This text arrives as data, but a terminal does not display data passively. Bytes such as `ESC [` start **control
-sequences** (defined in ECMA-48) that move the cursor, clear the screen, change colours, rename the window, and on some
+sequences** (defined in ECMA-48) that move the cursor, clear the screen, change colors, rename the window, and on some
 terminals write to the clipboard or create hyperlinks that show one address and open another. Unicode adds
 **bidirectional and invisible characters** that make text display in a different order from the one it is stored in.
 
@@ -29,14 +29,15 @@ unescaped can also become a command.
   repository from the network), so a command cannot print untrusted text by mistake. The window does the same before
   putting text in a widget.
 - **An app's own output is cleaned too, on a terminal.** An app that shares your terminal could send the same sequences.
-  When an app's output goes to a terminal and the app does not have `raw_terminal`, appjail gives it no input (a
-  terminal answers some sequences by typing into its input), reads its output through a pipe in pieces of 64 KiB,
+  Unless the app has `raw_terminal`, appjail closes its input when that is a terminal: a terminal answers some sequences
+  by typing into its input, and a program can write to the terminal through it too. Input from a pipe or a file is kept.
+  Output that goes to a terminal, standard output or standard error, is read through a pipe in pieces of 64 KiB; appjail
   removes every escape sequence and control character (`textsafe.clean_output`: tabs and spaces are kept, a carriage
   return ends a line, nothing is cut except that a line without a newline is written out at 64 KiB, so memory stays
   bounded) and writes the lines to your terminal. Standard output and standard error of one terminal share one pipe,
-  which keeps their order. When the output is redirected, and for apps started from a menu or the window (which are not
-  terminals; the window cleans the lines itself), nothing changes. If sequences were removed, appjail says so after the
-  run.
+  which keeps their order. A stream that is redirected is left as it is, and nothing changes for apps started from a
+  menu or the window (which are not terminals; the window cleans the lines itself). If sequences were removed, appjail
+  says so after the run.
 - **Strict parsers with limits.** Catalogs, manifests and the GitHub API's answers are parsed against a fixed schema,
   with size limits; an unexpected shape is an error, not a crash or a guess.
 - **Nothing becomes a command.** appjail never passes untrusted text to a shell. Menu entries are generated: the app's
@@ -61,7 +62,7 @@ unescaped can also become a command.
   there. The jail stops it from pushing keystrokes into your shell (`TIOCSTI` is refused, and the app runs in a session
   of its own). Grant it only to an app you trust, or use a terminal that ignores clipboard and title sequences.
 - Without `raw_terminal`, a terminal app (a full-screen program) does not work: it gets no input, and its drawing is
-  cleaned away. What the filter cannot give: colours, because the sequences that make them are removed; output that
+  cleaned away. What the filter cannot give: colors, because the sequences that make them are removed; output that
   appears as it is written, because a program that writes to a pipe usually buffers it until it exits or fills its
   buffer; output faster than about 30 MB a second, which is slowed down. Binary output to a terminal is not meaningful
   and is cleaned like text.

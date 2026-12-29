@@ -39,9 +39,11 @@ build: read the current build number in the release's `Cloud/x86_64/images/` dir
 names in `guest.sh`, and rebuild with `create.sh --force`. A new Fedora release, as opposed to a new build, is reported
 by the monthly `check-platforms.yml` ([CI and release](ci-release.md)).
 
-## The scripts (`tests/vm/`, all honour `GUEST`)
+## The scripts (`tests/vm/`, all honor `GUEST`)
 
-1. `create.sh` downloads the cloud image (verified against the distribution's checksums), creates the overlay disk, the
+1. `create.sh` downloads the cloud image into `dl/part/` and moves it to its name once it matches the distribution's
+   checksums (after a failed download or check, run it again: nothing unverified is used; when a guest and its variants
+   are created together, one downloads and the others wait), creates the overlay disk, the
    ssh key and the cloud-init seed. `--force` rebuilds the overlay and the seed.
 2. `start.sh` boots the guest (ssh on 127.0.0.1 at its port, user `tester`); wait with
    `tests/vm/ssh.sh 'sudo cloud-init status --wait'`.
@@ -63,7 +65,7 @@ it reads changed, then `test.sh`.
 static checks. It is a rootless podman container (`debian:13-slim`, the hashed requirements of
 `.github/requirements-docs.txt` and the ruff of `.github/requirements-ruff.txt`) that runs no appjail code. It never
 replaces the guests: the suite on Debian is still the gate before a commit, and on all three before a push. The
-repository is mounted read-only (`serve` needs the live sources and mounts it read-write; zensical then writes `site/`
+repository is mounted read-only (`serve` reads the live sources through that mount and can write only `site/`
 and `.cache/`, both ignored by git), and every command but `image` and `serve` runs without a network. `serve` listens
 on the loopback only, on a port above the range Linux gives to outgoing connections
 (`/proc/sys/net/ipv4/ip_local_port_range`, 32768-60999 by default; the default is in `run.sh`, `PORT` changes it).
@@ -87,13 +89,16 @@ tests/container/run.sh check    # ruff, reuse lint, and the tests that need no j
     - **allowed** (it prints nothing): `git` without the options and subcommands that run other programs (`-c`,
       `rebase --exec`, `config` writes and similar), the tracked and unmodified `tests/vm/*.sh` and
       `tests/container/run.sh` (with `GUEST=` or `PARALLEL=` before them), read-only `gh` commands (plus `gh pr close N`
-      and `gh pr reopen N`, which restart a pull request's CI), read-only text tools, `sleep`, `awk` programs that
-      only read and print, `timeout` and `time` around any of these, and the shell's own structure: `&&`, `||`, pipes,
+      and `gh pr reopen N`, which restart a pull request's CI), read-only text tools (without the options of `sort`,
+      `uniq`, `tree`, `rg`, `file`, `date` and `find` that write a file or run a program; options are matched as the
+      program reads them, abbreviated, attached or in a cluster), `sleep`, `awk` programs that only read and print,
+      `timeout` and `time` around any of these, and the shell's own structure: `&&`, `||`, pipes,
       `if`, `for`, `while`, `case`, `{ }` and `( )` groups. `export` and `unset` take only `GUEST`, `PARALLEL` and the
       two token variables (`GITHUB_TOKEN=` and `GH_TOKEN=` emptied, before `gh`, so that the keyring login answers).
       `mkdir`, `rm`, `cp`, `mv`, `touch`, `tee` and `tar` to create or list pass when every path they write or remove
       is in the agent's temporary directory (`/tmp/claude-UID/`; removing needs a path inside a session's own
-      directory, not the directories sessions share). A path is read only when the hook can tell where it points: a
+      directory, not the directories sessions share; `tar x` takes one directory, as `-C DIR` or `--directory=DIR`).
+      A path is read only when the hook can tell where it points: a
       literal, or a variable set by a plain assignment that runs once, in order, and a `cd` is believed only for the
       commands joined to it by `&&` (it may have failed).
     - **ask** (the permission prompt, with the reason): what the hook cannot prove safe and a person can judge. A
@@ -101,10 +106,13 @@ tests/container/run.sh check    # ruff, reuse lint, and the tests that need no j
       `git diff HEAD -- FILE` for a tracked script that changed; read the file itself when it is new); a script named
       relative to a directory the hook cannot establish (after a `cd` that may have failed); a redirection, `cp`,
       `mv`, `rm` or `tar x` whose target is inside the repository (a binary the Write tool cannot make, a file
-      extracted from the guest) or not known to the hook; an `awk` program that could run or write something;
-      `sed -i` on a repository file; arithmetic on a variable (`$((n+1))`); a `gh` command that changes something on
-      GitHub (`pr create`, `pr merge`, `api -X`). Approve an ask only for what you have read: it is the one place
-      where the hook hands a decision to you.
+      extracted from the guest), not known to the hook or a pattern in the temporary directory (it may match a link
+      that leads elsewhere); an `awk` program that could run or write something, or that the hook cannot read before
+      bash expands it; an argument of a tool with options that write or run that the hook cannot read (an expansion
+      it does not know, a bare pattern that could match a file named like an option); `sed -i` on a repository
+      file; arithmetic on a variable (`$((n+1))`); `git archive`, `bundle` and `format-patch` (they write files); a
+      `gh` command that changes something on GitHub (`pr create`, `pr merge`, `api -X`). Approve an ask only for
+      what you have read: it is the one place where the hook hands a decision to you.
     - **denied**, in every permission mode, with the reason: interpreters, shells, absolute paths, `env`, `xargs` and
       other wrappers, an environment set before a command or on a line of its own where it changes how programs run
       (`PATH`, `LD_*`, `GIT_*`), arithmetic with a subscript or a substitution, function definitions, `gh` commands
@@ -112,15 +120,40 @@ tests/container/run.sh check    # ruff, reuse lint, and the tests that need no j
       write, and writes outside the repository and the temporary directory or to `.claude/`, `.git/`, `.githooks/`
       and the repository scripts.
 
-  Substitutions such as `$(...)` are checked as commands of their own; the body of a heredoc is data. When one
-  command has several outcomes the worst wins (deny, then ask).
+  Substitutions such as `$(...)` are checked as commands of their own, from the directory their command runs in;
+  the body of a heredoc is data, except the `$(...)`, backtick and arithmetic substitutions of one with an unquoted
+  delimiter, which Bash runs whatever quotes the body holds, after joining its backslash-newlines (`<(...)` is text
+  there). A backslash-newline joins two lines into one command, as in Bash, except inside single quotes and at the end
+  of a comment, which ends at its newline; a comment is dropped, as Bash drops it. In a command with a heredoc, a
+  comment that holds a quote or a `<<` is denied unless it has a line of its own. A substitution
+  in an input redirection or a `case` word is checked with no variable known. The arguments of `git`, `tar` and
+  the read-only tools are checked as Bash hands them over: an expansion the hook cannot read asks, since it may become
+  an option or a remote archive, and so does one that expands to nothing, which Bash drops unless it is quoted (the
+  hook cannot tell which: it checks the command without the word). Relative names are read from the directory Bash
+  starts in, which Claude Code keeps
+  from one command to the next. When one command has several outcomes the worst wins (deny, then ask), and an error
+  of the hook itself denies.
 - `permissions.disableBypassPermissionsMode` removes the mode where hooks are not documented to hold, and deny rules
   for `Edit(./.claude/**)`, `Edit(./.git/**)` (where `core.fsmonitor` or an alias would run a program) and
   `Edit(./.githooks/**)` keep the agent from changing its own rails: the developer edits those files.
 
-The allowlist is a list of names, not a sandbox: a repository script runs whatever it holds, so a change to one is
-reviewed in its commit before it runs, and `git` commands that write the work tree (`checkout`, `apply`) can still
-change a file the Edit rules protect. `tests/test_claude_hook.py` checks the hook against a table of commands.
+The hook is a guard rail against mistakes, not a sandbox. It reads Bash with rules of its own, so a command written to
+deceive it can pass: a spelling that an ordinary command could hold is fixed, one that only a contrived command holds is
+accepted. Its limits:
+
+- A repository script runs whatever it holds. "Tracked and equal to `HEAD`" proves that a change was committed, not
+  that a person reviewed it: an agent allowed to commit can make the state the hook trusts, and a script it trusts can
+  source a helper that changed. Review a change to `tests/vm/` and `tests/container/` in its commit before it runs.
+- The hook reads the command before Bash runs it, not the file Bash opens: an earlier part of the same command (a
+  `git checkout`, a `git apply`, which write the work tree) can change a script the hook found unchanged, or a file the
+  Edit rules protect.
+- The read-only tools are a list of names with the options that write or run refused, not an allowlist of options:
+  a tool that gains such an option in a later version is allowed until the list learns it.
+- It denies some harmless commands: a value that looks like an option it denies (`git grep -e -FOR`,
+  `git log --grep --output`, `file --separator -C`). Use the Grep tool, or write the value attached (`--grep=...`).
+
+`tests/test_claude_hook.py` checks the hook against a table of commands, among them each bypass the automated review
+found.
 
 ## Running the tests
 
@@ -161,7 +194,7 @@ sets. Opt-in suites download from the network and are run by hand, one group at 
 | Suite | Environment | File |
 |---|---|---|
 | live GitHub metadata (no downloads) | `APPJAIL_LIVE=1` | `tests/test_github.py -k live` |
-| `add`, run and tamper with a GUI app under weston (the tamper test damages the shared image and must stay last) | `APPJAIL_E2E=1` | `tests/test_e2e.py` |
+| `add`, run and tamper with a GUI app under weston (the tamper test restores the shared image) | `APPJAIL_E2E=1` | `tests/test_e2e.py` |
 | an X11-only app under Xwayland | `APPJAIL_E2E=1` | `tests/test_xwayland_e2e.py` |
 | real `update`, the tier 4 quarantine hash, URL apps | `APPJAIL_E2E=1` | `tests/test_update_e2e.py` |
 | the DwarFS helper | `APPJAIL_E2E=1 APPJAIL_INTEGRATION=1` | `tests/test_tools.py` |
@@ -194,7 +227,7 @@ tests/vm/fetch.sh shots /tmp/shots SOMEWHERE
 it is unpacked on the host: each file is read with `cat` over ssh into a name the script checked (no path, no link), in
 a directory that exists, and replaces the old file only when it was read whole and starts like a PNG (or a zip).
 
-The window's own images (theme, logo, stand-ins) are stored in `src/appjail/gui/drawn.zip`. After changing a colour, a
+The window's own images (theme, logo, stand-ins) are stored in `src/appjail/gui/drawn.zip`. After changing a color, a
 shape or a size, draw them again in the guest and copy the archive out; `tests/test_gui_drawn.py` fails until then:
 
 ```sh
@@ -279,7 +312,7 @@ All tests are plain pytest. Shared fixtures are in `tests/conftest.py`, shared h
 module never imports from another. `tests/test_lint.py` runs `ruff`, `tests/test_reuse.py` runs `reuse lint`. More on
 fixtures and the `Services` seam: [Reading the source](source-tour.md#testing-a-change).
 
-## Known behaviour on the CI runner
+## Known behavior on the CI runner
 
 - On the runner's Xwayland 24.1, a bare Xwayland crashes on ImageMagick's `display` under headless weston, with no jail
   involved; the X11 end-to-end test skips on that signature (the "Caught signal 11" message, or the client's "X

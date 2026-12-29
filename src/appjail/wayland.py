@@ -20,7 +20,6 @@ the privileged operations on D-Bus). docs/compositor-assessment has the measurem
 import array
 import json
 import os
-import select
 import shutil
 import socket
 import struct
@@ -80,7 +79,7 @@ BASIS = {
 }
 # Where the protocol was read. The first two are the XML shipped by the distributions (read in the Fedora 45 guest); "core" is
 # wayland.xml; the others are the definition and the compositor's own code in the source package of the version measured
-# (the Debian and Ubuntu source packages, Fedora's source RPM), and for wl_drm and gtk_shell1 the live behaviour too. A name
+# (the Debian and Ubuntu source packages, Fedora's source RPM), and for wl_drm and gtk_shell1 the live behavior too. A name
 # is allowed only once its protocol has been read (tests/test_wayland.py).
 READ_WP, READ_PLASMA, READ_CORE = "wayland-protocols", "plasma-wayland-protocols", "core"
 READ_GTK = "gtk-shell.xml, gtk-primary-selection.xml, gtk-text-input.xml (Mutter 48.7, Muffin 6.4.1 sources)"
@@ -124,13 +123,13 @@ RATIONALE = {
     "wp_alpha_modifier_v1": (OWN, READ_WP, "the opacity of the client's own surface"),
     "wp_fifo_manager_v1": (OWN, READ_WP, "presentation order of the client's own commits"),
     "wp_commit_timing_manager_v1": (OWN, READ_WP, "timing of the client's own commits"),
-    "wp_color_manager_v1": (LIMIT, READ_WP, "colour of the client's own surface, and the colour profile (ICC) of the outputs: a hardware fingerprint"),
+    "wp_color_manager_v1": (LIMIT, READ_WP, "color of the client's own surface, and the color profile (ICC) of the outputs: a hardware fingerprint"),
     "wp_color_representation_manager_v1": (OWN, READ_WP, "how the client's own buffer is interpreted"),
-    "wp_linux_drm_syncobj_manager_v1": (OWN, READ_WP, "synchronisation of the client's own buffers"),
+    "wp_linux_drm_syncobj_manager_v1": (OWN, READ_WP, "synchronization of the client's own buffers"),
     "wp_pointer_warp_v1": (FOCUS, READ_WP, "moves the pointer within the client's focused surface, on a serial"),
     "wp_security_context_manager_v1": (OWN, READ_WP, "can only make another socket that is more restricted"),
     "zwp_linux_dmabuf_v1": (OWN, READ_WP, "the client's own GPU buffers; feedback names the device, it does not open it"),
-    "zwp_linux_explicit_synchronization_v1": (OWN, READ_WP, "synchronisation of the client's own buffers"),
+    "zwp_linux_explicit_synchronization_v1": (OWN, READ_WP, "synchronization of the client's own buffers"),
     "zwp_primary_selection_device_manager_v1": (FOCUS, READ_WP, "the primary selection reaches the focused client"),
     "zwp_relative_pointer_manager_v1": (FOCUS, READ_WP, "relative motion while the client has the pointer"),
     "zwp_pointer_constraints_v1": (FOCUS, READ_WP, "locks or confines the pointer while the client has the focus"),
@@ -154,9 +153,9 @@ RATIONALE = {
     # compositor extras
     "gtk_shell1": (LIMIT, READ_GTK, "own windows, but any client can take the keyboard focus (present, or notify_launch and request_focus, with no token) and GNOME Shell calls a D-Bus name the client picks"),
     "hyprland_surface_manager_v1": (OWN, READ_HYPRLAND, "opacity and visible region of the client's own surface (set_opacity, set_visible_region)"),
-    "frog_color_management_factory_v1": (OWN, READ_FROG, "colour management of the client's own surface; the preferred metadata is a fact about its output"),
+    "frog_color_management_factory_v1": (OWN, READ_FROG, "color management of the client's own surface; the preferred metadata is a fact about its output"),
     "org_kde_kwin_server_decoration_manager": (OWN, READ_PLASMA, "the decoration mode of the client's own window"),
-    "org_kde_kwin_server_decoration_palette_manager": (OWN, READ_PLASMA, "the title-bar colours of the client's own window"),
+    "org_kde_kwin_server_decoration_palette_manager": (OWN, READ_PLASMA, "the title-bar colors of the client's own window"),
     "org_kde_kwin_shadow_manager": (OWN, READ_PLASMA, "the shadow of the client's own surface"),
     "kde_output_device_v2": (LIMIT, READ_PLASMA, "describes the outputs, with their EDID and serial numbers: a hardware fingerprint"),
     "kde_output_order_v1": (FACTS, READ_PLASMA, "the order of the outputs; events only"),
@@ -301,8 +300,12 @@ def _connect(host_env, path=None):
     """Connection with the registry listed: (socket, events, {interface: (name, version)}). The compositor's own socket,
     or the one at `path`."""
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(TIMEOUT)  # before connect: blocking, it would wait for room in a full queue, with no bound
     try:
-        sock.connect(str(path or host_socket_path(host_env)))
+        try:
+            sock.connect(str(path or host_socket_path(host_env)))
+        except (TimeoutError, BlockingIOError):  # with a timeout, a full queue fails at once
+            raise RunError("the compositor is not accepting connections (its queue is full)") from None
         events, found = _list(sock)
     except BaseException:
         sock.close()
@@ -461,7 +464,7 @@ class FilteringProxy:
         if not self.program and not os.access(PYTHON, os.X_OK):
             raise RunError(f"the Wayland proxy needs {PYTHON}")
         self.dir = Path(tempfile.mkdtemp(prefix="appjail-wlp-", dir=self.runtime_dir))
-        fds = []
+        fds, ready_r = [], None  # ready_r stays open past the start, until the proxy says it is ready
         try:
             path = self.dir / "wayland-0"
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -489,10 +492,10 @@ class FilteringProxy:
                     _close(fd)
                 fds = []
             try:
-                ready, _, _ = select.select([ready_r], [], [], PROXY_READY_TIMEOUT)
-                started = bool(ready) and os.read(ready_r, 1) == b"1"
+                started = jail.readable(ready_r, PROXY_READY_TIMEOUT) and os.read(ready_r, 1) == b"1"
             finally:
                 os.close(ready_r)
+                ready_r = None
             if not started:
                 detail = ""
                 if self.proc.poll() is not None and self.proc.stderr:
@@ -503,6 +506,8 @@ class FilteringProxy:
         except BaseException:
             for fd in fds:
                 _close(fd)
+            if ready_r is not None:
+                os.close(ready_r)
             self.__exit__()
             raise
         return str(path)
