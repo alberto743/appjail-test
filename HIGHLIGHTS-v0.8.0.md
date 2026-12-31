@@ -2,7 +2,7 @@ appjail 0.8.0
 
 ## Highlights
 
-**Wayland apps run behind a filter.** Every app with a window now talks to the compositor through a small proxy in a jail of its own. It hides the interfaces that capture the screen, type into other windows, read the clipboard in the background or control the desktop, and those appjail does not know. Apps that earlier versions refused to start on KDE Plasma and Cinnamon 6.8 now start without `full_wayland`.
+**Wayland apps run behind a filter.** Every app with a window on Wayland now talks to the compositor through a small proxy in a jail of its own. It hides the interfaces that capture the screen, type into other windows, read the clipboard in the background or control the desktop, and those appjail does not know. Apps that earlier versions refused to start on KDE Plasma and Cinnamon 6.8 now start without `full_wayland`.
 
 **Faster starts.** A start compares the metadata of the stored AppImage and of its extracted files with those of the last full check, and hashes everything only when something differs or after 30 days. `appjail verify` runs the full check on demand.
 
@@ -14,7 +14,7 @@ Every release from 0.1.0 to 0.7.3, and the work since then, was replayed as pull
 
 Most problems fell into a few recurring kinds, so they were fixed by kind, in every place where each occurred. Each kind is now one of the [rules the code relies on](https://alberto743.github.io/appjail/develop/source-tour/#rules-the-code-relies-on), with an automatic check where one is possible. The main results:
 
-- **Interrupted or failed changes.** A failed update puts back the previous version, or says where its files are. The catalog index changes in a single step, so an interrupted update leaves it as it was.
+- **Interrupted or failed changes.** A failed update puts back the previous version; what it cannot put back it tries to set aside, and says where. The catalog index changes in a single step, so an interruption leaves either the old catalog or the new one, never a mix.
 - **Two commands at once.** A permission you revoke while an update is downloading stays revoked: a command that finds the app changed since it read it stops instead of overwriting the change.
 - **Permissions.** Jails see only the system's certificate store and the OpenSSL configuration, no longer all of `/etc/ssl` and `/etc/pki`, which can hold private keys. Links are checked against the app's permissions again at launch. An error on the session bus stops a launch instead of skipping a check. A saved permission that a newer version refuses can still be removed.
 - **Files and text from outside.** The AppImage or catalog file you add is opened once and copied from there, so it cannot be swapped after the check. File names and links that are not valid UTF-8 keep their exact bytes, and catalog entries with invalid text are refused.
@@ -33,9 +33,9 @@ An automated review does not prove that no problem is left. If you find a securi
 
 ### What behaves differently
 
-- An app that needs a hidden Wayland interface (a screenshot tool, a panel) starts, but that feature does not work unless you allow it: `appjail perms APP --allow full_wayland`.
-- Apps cannot take the keyboard focus through GNOME's `gtk_shell1`, also with `full_wayland`.
-- An app that draws without vsync is slowed by the proxy.
+- An app that needs a hidden Wayland interface (a screenshot tool, a panel) starts, but that feature does not work. `appjail perms APP --allow full_wayland` shows the app what the compositor offers it; KDE Plasma still withholds some interfaces, such as screen casting.
+- Behind the proxy, apps cannot take the keyboard focus through GNOME's `gtk_shell1`, even with `full_wayland`.
+- An app that draws as fast as it can, without vsync, may lose some of its frame rate to the proxy when every CPU is busy (about a sixth in our measurement). On an idle machine, or at the display's rate, we measured no loss.
 
 ### After upgrading
 
