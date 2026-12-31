@@ -24,6 +24,12 @@ Most problems fell into a few recurring kinds, so they were fixed by kind, in ev
 
 An automated review does not prove that no problem is left. If you find a security problem, please [report it privately](https://github.com/alberto743/appjail/blob/main/SECURITY.md).
 
+### Native versions, ready but not shipped
+
+The Wayland proxy exists twice: in Python, which appjail ships and runs, and in C++. The tests give both the same input, fuzzed input included, and require the same output, byte for byte; both also ran in front of the compositors of Debian 13, Ubuntu 26.04 and Fedora 45. In our benchmark the C++ proxy uses about a quarter of the CPU time for the same data and starts in 1 ms instead of 14 ms. An app that draws at the display's rate gains nothing from that, so appjail stays in pure Python with nothing to compile. The C++ version is kept in case a real app is shown to lose frames.
+
+The filter that cleans an app's terminal output has a C++ version too, about twelve times faster, kept for the same reason. Both are in [`native/`](https://github.com/alberto743/appjail/tree/main/native), outside the installed package, and the figures are in [Performance evidence](https://alberto743.github.io/appjail/develop/performance-evidence/).
+
 ### New commands and options
 
 - `appjail verify [APP]`: check the stored AppImage and its extracted files in full, now.
